@@ -1,0 +1,15 @@
+# A smaller per-ayah file: short keys, durations in ms.
+#   quran-align align ./ayahs/ --out ./out --format examples/compact.yaml
+name: compact
+description: Short keys, one entry per ayah, duration in ms
+scope: ayah
+file: compact.json
+container: object
+key: "{surah}:{ayah}"
+item:
+  s: $surah
+  a: $ayah
+  url: $audio_url
+  ms: $duration_ms
+  w: $segments
+word: [$word, $start_ms, $end_ms]
