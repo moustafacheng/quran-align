@@ -1,0 +1,11 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+dist/
+build/
+.pytest_cache/
+aligned/
+out/
+*.mp3
+!tests/fixtures/*.mp3

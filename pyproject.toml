@@ -1,0 +1,43 @@
+[build-system]
+requires = ["hatchling>=1.24"]
+build-backend = "hatchling.build"
+
+[project]
+name = "quran-align"
+version = "0.1.0"
+description = "Word-level timestamps for Quran recitations, offline, in the QUL (Tarteel) data.json format and others"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.10"
+authors = [{ name = "Lien" }]
+keywords = ["quran", "forced-alignment", "ctc", "timestamps", "recitation", "qul", "audio"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "License :: OSI Approved :: MIT License",
+  "Natural Language :: Arabic",
+  "Programming Language :: Python :: 3",
+  "Topic :: Multimedia :: Sound/Audio :: Speech",
+  "Topic :: Religion",
+]
+dependencies = [
+  "numpy>=1.24",
+  "pyyaml>=6",
+  "quran-word-align==0.4.0",   # we call its internals: pin exactly, upgrade on purpose
+]
+
+[project.optional-dependencies]
+test = ["pytest>=8"]
+
+[project.scripts]
+quran-align = "quran_align.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/moustafacheng/quran-align"
+Issues = "https://github.com/moustafacheng/quran-align/issues"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/quran_align"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

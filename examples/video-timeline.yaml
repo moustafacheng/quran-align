@@ -1,0 +1,24 @@
+# One file per surah for a video editor: seconds, word text, Basmala first.
+#   quran-align align ./surahs/ --out ./out --output surah --format examples/video-timeline.yaml
+name: video-timeline
+description: One JSON file per surah with word text and times in seconds
+scope: surah
+file: "{surah:03}.json"
+container: single        # one surah per file, so the file holds the item itself
+item:
+  surah: $surah
+  audio: $audio_url
+  seconds: $duration
+  basmala: $basmala
+  ayahs: $ayahs
+ayah:
+  ayah: $ayah
+  text: $text
+  words: $segments
+opening:
+  start: "$start_ms"
+  words: $segments
+word:
+  word: $text
+  start: $start
+  end: $end
