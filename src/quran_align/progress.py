@@ -13,10 +13,15 @@ Events, in the order they come:
 ``progress``    ``phase`` (align|verify), ``fraction`` (0..1, never goes down within a
                 file and phase), ``stage`` (hear|align|opening|cut|write|check), and for the
                 align stage ``ayah`` ("S:A") when known
-``file_done``   ``status`` (ok|failed), ``ayahs`` aligned, ``outputs`` (paths), and with
-                verify ``verdict`` (verified|review|failed) and ``flags`` (count)
+``file_done``   ``status`` (ok|failed|skipped, with ``reason`` when skipped), ``ayahs``
+                aligned, ``outputs`` (files written for this file: its record, cut mp3s,
+                review clips), and with verify ``verdict`` (verified|review|failed),
+                ``flags`` and ``failures`` (counts). A skipped file gets no ``file_start``.
 ``error``       ``message``; the run goes on to the next file
-``run_done``    ``ok``, ``failed`` counts and ``outputs``
+``warning``     ``code`` (conflict|uncut) and ``message``, after all files, about the batch
+``run_done``    ``ok``, ``failed``, ``skipped`` counts and ``outputs`` (the formats, written
+                once all files are done, also when the run is stopped part way, then with
+                ``interrupted``)
 """
 
 from __future__ import annotations
@@ -94,12 +99,16 @@ def text_listener(stream: TextIO = sys.stderr) -> Listener:
             if event.get("istiadha"):
                 chips.append("isti'adha")
             stream.write("    " + " · ".join(chips) + "\n")
+        elif kind == "file_done" and event.get("status") == "skipped":
+            stream.write(f"[{event['index'] + 1}/{event['total']}] {name}: skipped ({event.get('reason', '')})\n")
+        elif kind == "warning":
+            stream.write(f"warning: {event['message']}\n")
         elif kind == "file_done":
             extra = f", {event['verdict']} ({event.get('flags', 0)} flags)" if "verdict" in event else ""
             stream.write(f"    {event['status']}: {event.get('ayahs', 0)} ayahs{extra}\n")
         elif kind == "error":
             stream.write(f"    error: {event['message']}\n")
         elif kind == "run_done":
-            stream.write(f"done: {event['ok']} ok, {event['failed']} failed\n")
+            stream.write(f"done: {event['ok']} ok, {event['failed']} failed, {event.get('skipped', 0)} skipped\n")
         stream.flush()
     return listen

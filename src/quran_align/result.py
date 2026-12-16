@@ -6,7 +6,7 @@ Times are integer milliseconds. Word numbers follow QUL's word list (``quran.wor
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from typing import Literal
 
 
@@ -80,7 +80,9 @@ class AyahResult:
 
     @property
     def start_ms(self) -> int:
-        return min(w.start_ms for w in self.words)
+        """Where the ayah's first sound is: an earlier reading kept in ``repeats`` (the
+        reciter read word 1 and went back to it) starts before ``words`` does."""
+        return min(w.start_ms for w in (self.heard or self.words))
 
     @property
     def end_ms(self) -> int:
@@ -106,6 +108,8 @@ class FileResult:
     istiadha: Opening | None = None
     engine: str = ""
     detection: dict = field(default_factory=dict)                # how surah/layout were found
+    # (dB per frame, frame s, offset ms) kept from hearing, for verify; never saved.
+    loudness: object = field(default=None, repr=False, compare=False)
 
     @property
     def surahs(self) -> list[int]:
@@ -115,7 +119,9 @@ class FileResult:
         return [a for a in self.ayahs if a.surah == surah]
 
     def to_dict(self) -> dict:
-        return asdict(self)
+        d = asdict(replace(self, loudness=None))
+        d.pop("loudness", None)
+        return d
 
 
 def words_from_dict(items) -> list[Word]:

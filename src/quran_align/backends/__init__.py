@@ -62,6 +62,16 @@ class Backend(ABC):
     def opening(self, path: Path, heard: Any, until_ms: int) -> OpeningHeard:
         """A Basmala and/or Isti'adha before ``until_ms`` (where ayah 1 begins)."""
 
+    def prepare(self) -> None:
+        """Load (and if needed download) the model now, so a missing model stops a run
+        before its first file instead of failing every file in turn."""
+
+    def loudness(self, heard: Any):
+        """(per-frame loudness in dB, frame length in seconds, offset in ms of the file's
+        start within it) of what ``hear`` decoded, so later checks need not decode the file
+        again; None if the engine does not keep it."""
+        return None
+
     def info(self) -> dict:
         return {"name": self.name, "description": self.description}
 

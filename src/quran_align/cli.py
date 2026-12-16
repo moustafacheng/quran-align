@@ -46,8 +46,9 @@ def cmd_align(a) -> int:
     options = RunOptions(
         out_dir=a.out, formats=_formats_arg(a.format), output=a.output, engine=a.engine, layout=a.layout,
         surah=a.surah, first_ayah=a.from_ayah, surahs=parse_surahs(a.surahs), repeats=a.repeats,
-        audio_url=a.audio_url, cues=a.cues, cut_to=a.cut_to, resume=a.resume, verify=a.verify,
-        second_engine=a.second_engine, clips=a.clips, models_dir=a.models_dir, threads=a.threads)
+        audio_url=a.audio_url, cues=a.cues, cut=a.cut or a.cut_to is not None, cut_to=a.cut_to, resume=a.resume,
+        verify=a.verify, second_engine=a.second_engine, clips=a.clips, models_dir=a.models_dir,
+        threads=a.threads, jobs=max(1, a.jobs))
     summary = run(a.inputs, options, _listener(a.progress))
     if a.progress != "jsonl":
         for p in summary["outputs"]:
@@ -68,32 +69,39 @@ def cmd_verify(a) -> int:
     from .backends import get_backend
     from .formats import write_json
     from .progress import Progress
-    from .runner import load_report, records, save_report
+    from .result import file_result_from_dict
+    from .runner import _summary, all_records, load_report, save_record, save_report
     from .verify import verify_file
 
-    report = load_report(a.dir)
-    recs = records(report)
+    every = all_records(a.dir)
+    recs = [r for r in every if r.get("status") == "ok" and r.get("result")]
     if not recs:
-        print(f"{a.dir}/report.json has no aligned files", file=sys.stderr)
+        print(f"{a.dir} has no aligned files", file=sys.stderr)
         return 2
     second = get_backend(a.second_engine, models_dir=a.models_dir) if a.second_engine != "none" else None
+    if second is not None:
+        second.prepare()
     progress = Progress(_listener(a.progress))
     progress.emit("run_start", total=len(recs), phases=["verify"], out=str(a.dir))
-    checks, by_input = [], {f["input"]: f for f in report["files"]}
-    bad = 0
+    checks, bad = [], 0
     for i, rec in enumerate(recs):
-        scope = progress.scoped(file=rec["result"].path, index=i, total=len(recs))
+        fr = file_result_from_dict(rec["result"])
+        scope = progress.scoped(file=fr.path, index=i, total=len(recs))
         scope.emit("file_start")
         cut_points = [c["start_ms"] for c in (rec.get("cuts") or {}).values() if c["start_ms"] > 0]
-        check = verify_file(rec["result"], second, cut_points, Path(a.dir) / "review" if a.clips else None,
+        check = verify_file(fr, second, cut_points, Path(a.dir) / "review" if a.clips else None,
                             scope.part(0.0, 1.0, phase="verify"))
-        by_input[rec["input"]]["verify"] = check.to_dict()
+        rec["verify"] = check.to_dict()
+        save_record(a.dir, rec)
         checks.append(check.to_dict())
         bad += check.verdict == "failed"
-        scope.emit("file_done", status="ok", verdict=check.verdict, flags=len(check.flags), failures=len(check.failures))
+        scope.emit("file_done", status="ok", verdict=check.verdict, flags=len(check.flags), failures=len(check.failures),
+                   outputs=[])
+    report = load_report(a.dir)
+    report["files"] = [_summary(r) for r in all_records(a.dir)]
     save_report(a.dir, report)
     path = write_json(Path(a.dir) / "verify.json", {"files": checks}, indent=1)
-    progress.emit("run_done", ok=len(recs) - bad, failed=bad, outputs=[str(path)])
+    progress.emit("run_done", ok=len(recs) - bad, failed=bad, skipped=0, outputs=[str(path)])
     if a.progress != "jsonl":
         for c in checks:
             print(f"{c['verdict']:9} {len(c['flags']):4} flags  {c['path']}")
@@ -131,7 +139,8 @@ def cmd_benchmark(a) -> int:
     from .quran import parse_surahs
     from .runner import RunOptions, run
     run(a.inputs, RunOptions(out_dir=a.out, formats=["qul"], output="ayah", engine=a.engine,
-                             surahs=parse_surahs(a.surahs), repeats="separate"), _listener(a.progress))
+                             surahs=parse_surahs(a.surahs), repeats="separate", jobs=max(1, a.jobs)),
+        _listener(a.progress))
     result = compare_files(Path(a.out) / "data.json", a.reference)
     (Path(a.out) / "benchmark.json").write_text(json.dumps(result, indent=1), encoding="utf-8")
     print(summary(result))
@@ -173,9 +182,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--out", type=Path, required=True, help="output folder (created if missing)")
     p.add_argument("--format", default=None,
                    help="comma-separated: qul, qul-surah, srt, vtt, json, or a spec.yaml (default: from --output)")
-    p.add_argument("--output", choices=["ayah", "surah", "both"], default="ayah",
-                   help="ayah (default): per-ayah files and data.json, cutting surah recordings; "
-                        "surah: one timeline per surah; both")
+    p.add_argument("--output", choices=["auto", "ayah", "surah", "both"], default="auto",
+                   help="which formats to write when --format is not given. auto (default): data.json for "
+                        "per-ayah files, surah-data.json for surah recordings; ayah: data.json; surah: "
+                        "surah-data.json; both")
     p.add_argument("--engine", default="qwa", help="alignment engine (see `quran-align engines`)")
     p.add_argument("--layout", choices=["auto", "ayah", "surah", "basmala"], default="auto",
                    help="what each file is; auto reads the name (002255 ayah, 002000 basmala, 002 surah) "
@@ -184,7 +194,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--from-ayah", type=int, help="where a surah recording begins (default 1), or the ayah of a single ayah file")
     p.add_argument("--surahs", help="keep only these surahs, e.g. 1,2,78-114")
     _add_write_options(p)
-    p.add_argument("--cut-to", type=Path, help="where to put per-ayah mp3s cut from surah recordings (default OUT/audio)")
+    p.add_argument("--cut", action="store_true",
+                   help="cut surah recordings into per-ayah mp3s (OUT/audio/SSSAAA.mp3), so they get "
+                        "per-ayah entries in data.json; off by default: only JSON is written")
+    p.add_argument("--cut-to", type=Path, help="with --cut: where the per-ayah mp3s go (default OUT/audio); implies --cut")
     p.add_argument("--resume", action="store_true", help="skip files already aligned in OUT/report.json")
     p.add_argument("--verify", action="store_true", help="self-check each file after aligning it")
     p.add_argument("--second-engine", default="qwa-perturbed", help="engine for verify's second opinion, or none")
@@ -192,7 +205,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--progress", choices=["text", "jsonl", "none"], default="text",
                    help="text (stderr, default), jsonl (one JSON event per line on stdout, for GUIs), none")
     p.add_argument("--models-dir", type=Path, help="where model files are kept")
-    p.add_argument("--threads", type=int, help="CPU threads for the model")
+    p.add_argument("--threads", type=int, help="CPU threads for the model, per file (default: from cores and --jobs)")
+    p.add_argument("--jobs", type=int, default=1, help="files aligned at once, in separate processes (default 1)")
     p.set_defaults(func=cmd_align)
 
     p = sub.add_parser("export", help="write formats from an output folder's report.json, without aligning again")
@@ -232,6 +246,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--engine", default="qwa")
     p.add_argument("--surahs")
+    p.add_argument("--jobs", type=int, default=1)
     p.add_argument("--progress", choices=["text", "jsonl", "none"], default="text")
     p.set_defaults(func=cmd_benchmark)
 

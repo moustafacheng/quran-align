@@ -22,7 +22,7 @@ def test_surah_recording_to_qul_per_ayah(tmp_path, synthetic_model):
     syn = surah_112(tmp_path, synthetic_model)
     out = tmp_path / "out"
     events = []
-    summary = run([syn.path], RunOptions(out_dir=out, output="both", audio_url="https://cdn.example/{file}"),
+    summary = run([syn.path], RunOptions(out_dir=out, output="both", cut=True, audio_url="https://cdn.example/{file}"),
                   listener=events.append)
     assert summary["failed"] == 0
 
@@ -59,7 +59,7 @@ def test_inline_repeats_and_export(tmp_path, synthetic_model):
     syn = surah_112(tmp_path, synthetic_model)
     out = tmp_path / "out"
     run([syn.path], RunOptions(out_dir=out, output="surah"), listener=None)
-    assert not (out / "audio").exists()       # surah output only: nothing cut
+    assert not (out / "audio").exists()       # nothing is cut without --cut
     paths = export(out, out / "inline", ["qul-surah", "srt", "vtt", "json"], WriteOptions(repeats="inline"))
     names = sorted(p.name for p in paths)
     assert names == ["112.srt", "112.vtt", "surah-data.json", "timings.json"]
@@ -77,10 +77,94 @@ def test_resume_skips_done_files(tmp_path, synthetic_model):
     syn = surah_112(tmp_path, synthetic_model)
     out = tmp_path / "out"
     run([syn.path], RunOptions(out_dir=out))
+    summary = run([syn.path], RunOptions(out_dir=out, resume=True))
+    assert summary["skipped"] == 1 and summary["ok"] == 0
+    assert json.loads((out / "surah-data.json").read_text())["112"]["ayahs"]["2"]
+    # other settings: aligned again
+    summary = run([syn.path], RunOptions(out_dir=out, resume=True, cut=True))
+    assert summary["ok"] == 1
+    # report.json is a short summary; the words live in one record per file
+    report = json.loads((out / "report.json").read_text())
+    assert "result" not in report["files"][0] and report["files"][0]["ayahs"] == 4
+    assert len(list((out / ".quran-align" / "files").glob("*.json"))) == 1
+
+
+@needs_ffmpeg
+def test_surahs_filter_skips_files_by_name(tmp_path, synthetic_model):
+    syn = surah_112(tmp_path, synthetic_model, name="112003.wav")
     events = []
-    summary = run([syn.path], RunOptions(out_dir=out, resume=True), listener=events.append)
-    assert summary["skipped"] == 1
-    assert json.loads((out / "data.json").read_text())["112:2"]
+    summary = run([syn.path], RunOptions(out_dir=tmp_path / "out", surahs=[1, 2]), listener=events.append)
+    assert summary["skipped"] == 1 and summary["ok"] == 0
+    assert not any(e["event"] == "file_start" for e in events)
+
+
+@needs_ffmpeg
+def test_nothing_heard_is_a_failure(tmp_path, synthetic_model):
+    # 0.3 s of silence named as an ayah: no ayah can be placed in it
+    syn = synthetic_model.add(synthetic_recording(tmp_path / "in" / "113001.wav", [], lead_frames=8))
+    summary = run([syn.path], RunOptions(out_dir=tmp_path / "out"))
+    assert summary["failed"] == 1
+    report = json.loads((tmp_path / "out" / "report.json").read_text())
+    assert "NothingHeard" in report["files"][0]["error"]
+
+
+@needs_ffmpeg
+def test_overlapping_inputs_warn_and_keep_the_last(tmp_path, synthetic_model):
+    a = surah_112(tmp_path, synthetic_model, name="112.wav")
+    b = surah_112(tmp_path / "again", synthetic_model, name="112.wav")
+    events = []
+    run([a.path, b.path], RunOptions(out_dir=tmp_path / "out"), listener=events.append)
+    warn = [e for e in events if e["event"] == "warning"]
+    assert warn and warn[0]["code"] == "conflict"
+    report = json.loads((tmp_path / "out" / "report.json").read_text())
+    assert report["warnings"][0]["items"][0]["kept"].startswith(str(tmp_path / "again"))
+
+
+def test_missing_model_stops_before_the_first_file(tmp_path, monkeypatch):
+    import quran_word_align.align as qa
+    from quran_align.runner import RunOptions as RO
+
+    def fail():
+        raise OSError("blocked")
+    monkeypatch.setattr(qa, "model_path", fail)
+    (tmp_path / "001001.mp3").write_bytes(b"")
+    import pytest
+    with pytest.raises(RuntimeError, match="could not be downloaded"):
+        run([tmp_path / "001001.mp3"], RO(out_dir=tmp_path / "out", models_dir=tmp_path / "m"))
+
+
+@needs_ffmpeg
+def test_repeat_from_word_one_stays_inside_its_cut(tmp_path, synthetic_model):
+    parts = [("ayah", 113, a, quran_words(113, a), 1 if a == 2 else None) for a in range(1, 6)]
+    syn = synthetic_model.add(synthetic_recording(tmp_path / "113.wav", parts))
+    out = tmp_path / "out"
+    run([syn.path], RunOptions(out_dir=out, cut=True))
+    e = json.loads((out / "data.json").read_text())["113:2"]
+    assert e["repeats"] and e["repeats"][0]["from"] == "113:2:1"
+    assert e["repeats"][0]["start_ms"] >= 0                 # the first reading is in this ayah's file
+    assert e["repeats"][0]["start_ms"] < e["segments"][0][1]
+    assert not validate_file(out / "data.json", strict=True).errors
+
+
+@needs_ffmpeg
+def test_parallel_jobs(tmp_path, synthetic_model):
+    import multiprocessing as mp
+    if "fork" not in mp.get_all_start_methods():
+        import pytest
+        pytest.skip("needs fork, so workers see the synthetic model")
+    files = [surah_112(tmp_path / str(i), synthetic_model, name=f"11{i}.wav").path for i in (2,)]
+    files.append(synthetic_model.add(synthetic_recording(
+        tmp_path / "in" / "113.wav", [("ayah", 113, a, quran_words(113, a), None) for a in range(1, 6)])).path)
+    events = []
+    summary = run(files, RunOptions(out_dir=tmp_path / "out", jobs=2, extra={"mp_context": "fork"}),
+                  listener=events.append)
+    assert summary["ok"] == 2
+    surahs = json.loads((tmp_path / "out" / "surah-data.json").read_text())
+    assert set(surahs) == {"112", "113"}
+    assert sum(1 for e in events if e["event"] == "file_done") == 2
+    for i in (0, 1):
+        prog = [e["fraction"] for e in events if e["event"] == "progress" and e["index"] == i and e["phase"] == "align"]
+        assert prog == sorted(prog) and prog[-1] == 1.0
 
 
 @needs_ffmpeg

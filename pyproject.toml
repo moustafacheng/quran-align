@@ -23,7 +23,7 @@ classifiers = [
 dependencies = [
   "numpy>=1.24",
   "pyyaml>=6",
-  "quran-word-align>=0.4,<0.5",
+  "quran-word-align==0.4.0",   # we call its internals: pin exactly, upgrade on purpose
 ]
 
 [project.optional-dependencies]

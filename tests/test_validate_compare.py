@@ -57,14 +57,32 @@ def test_bad_key():
 
 def test_compare():
     ref = {"1:2": entry(1, 2, [[1, 0, 500], [2, 500, 900], [3, 900, 1300], [4, 1300, 2000]]),
-           "1:5": entry(1, 5, [[1, 0, 500], [3, 500, 900]])}             # grouped: only 1 and 3 compared
+           "1:5": entry(1, 5, [[1, 0, 500], [3, 500, 900]])}     # grouped: segment 3 covers words 2-3
     ours = {"1:2": entry(1, 2, [[1, 20, 520], [2, 480, 900], [3, 1000, 1300], [4, 1300, 2000]]),
             "1:5": entry(1, 5, [[1, 0, 400], [2, 400, 700], [3, 700, 900]])}
     r = compare_data(ours, ref)
     assert r["ayahs_compared"] == 2
-    assert r["start"]["n"] == 6 and r["start"]["max"] == 200
-    assert r["worst_ayahs"][0] == {"key": "1:5", "max_error_ms": 200}
+    # the grouped segment's start (500) is word 2's, so only its end is compared with our word 3
+    assert r["start"]["n"] == 5 and r["end"]["n"] == 6
+    assert r["start"]["max"] == 100
+    assert {a["key"] for a in r["worst_ayahs"]} == {"1:2", "1:5"}
     assert "median" in summary(r)
+
+
+def test_compare_leaves_out_stub_pattern_and_counts_repeats():
+    ref = {"2:21": entry(2, 21, [[1, 0, 70], [2, 40, 2680], [3, 3240, 3760]], duration=None),
+           "1:2": entry(1, 2, [[1, 0, 500], [2, 500, 900], [1, 900, 1300], [2, 1300, 1600], [3, 1600, 1900],
+                               [4, 1900, 2000]]),
+           "1:4": entry(1, 4, [[1, 0, 500], [2, 500, 900], [3, 900, 1300]])}
+    ours = {"2:21": entry(2, 21, [[1, 0, 2600], [2, 2600, 3200], [3, 3240, 3760]]),
+            "1:2": {**entry(1, 2, [[1, 900, 1300], [2, 1300, 1600], [3, 1600, 1900], [4, 1900, 2000]]),
+                    "repeats": [{"from": "1:2:1", "to": "1:2:2", "segments": [[1, 0, 500], [2, 500, 900]]}]},
+            "1:4": {**entry(1, 4, [[1, 0, 500], [2, 500, 900], [3, 900, 1300]]),
+                    "repeats": [{"from": "1:4:1", "to": "1:4:1", "segments": [[1, 0, 100]]}]}}
+    r = compare_data(ours, ref)
+    assert r["ayahs_skipped_stub_first"] == 1
+    assert r["ayahs_compared"] == 1          # 1:2 fails validate (backward), 2:21 is a stub
+    assert r["repeats"] == {"reference_ayahs": 1, "found": 1, "missed": [], "extra": ["1:4"]}
 
 
 def test_compare_skips_invalid_reference():

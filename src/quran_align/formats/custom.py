@@ -39,12 +39,13 @@ from __future__ import annotations
 
 import json
 import re
+import string
 from pathlib import Path
 from typing import Any
 
 from ..collection import AyahEntry, Collection
 from ..quran import words as quran_words
-from ..result import AyahResult, Opening, Repeat, Word
+from ..result import Opening, Repeat, Word
 from . import Format, WriteOptions, audio_url, write_json
 
 DEFAULT_WORD = ["$word", "$start_ms", "$end_ms"]
@@ -55,6 +56,19 @@ FIELD = re.compile(r"^\$([A-Za-z_][A-Za-z0-9_]*)$")
 
 class SpecError(ValueError):
     pass
+
+
+class _PlainFormatter(string.Formatter):
+    """str.format for spec strings, limited to plain field names: ``{surah:03}`` works,
+    ``{surah.__class__}`` and ``{x[0]}`` do not, so a shared spec can only read the fields."""
+
+    def get_field(self, field_name, args, kwargs):
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", field_name):
+            raise SpecError(f"only plain field names may be used in {{...}}, not {field_name!r}")
+        return super().get_field(field_name, args, kwargs)
+
+
+_formatter = _PlainFormatter()
 
 
 def render(template: Any, fields: dict, keep_null: bool = False) -> Any:
@@ -70,8 +84,8 @@ def render(template: Any, fields: dict, keep_null: bool = False) -> Any:
             return value() if callable(value) else value
         if "{" in template:
             try:
-                return template.format_map({k: v for k, v in fields.items() if not callable(v)})
-            except (KeyError, ValueError) as e:
+                return _formatter.vformat(template, (), {k: v for k, v in fields.items() if not callable(v)})
+            except (KeyError, ValueError, IndexError) as e:
                 raise SpecError(f"cannot format {template!r}: {e}") from e
         return template
     if isinstance(template, list):
@@ -148,7 +162,7 @@ class CustomFormat(Format):
         shown = heard if opts.repeats == "inline" and heard else words
         texts = quran_words().get((surah, ayah), [])
         return {"surah": surah, "ayah": ayah, "key": f"{surah}:{ayah}",
-                "start_ms": min((w.start_ms for w in words), default=0),
+                "start_ms": min((w.start_ms for w in (heard or words)), default=0),
                 "end_ms": max((w.end_ms for w in (heard or words)), default=0),
                 "segments": lambda: self._words(shown, surah, ayah),
                 "repeats": lambda: [self._repeat(r) for r in repeats] if opts.repeats != "inline" and repeats else None,

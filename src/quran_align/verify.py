@@ -13,13 +13,15 @@ bounds     every time inside the audio
 
 Review flags:
 
+ayah_placement  the second engine, following the recording on its own, puts an ayah's
+                start more than ``placement_ms`` (500) away, or does not find it
 second_opinion  a different engine disagrees on a word's start or end by more than
                 ``agree_ms`` (80), in an ayah where fewer than ``ayah_pass`` (95%) of
                 words agree. Same engine twice proves nothing (no randomness), so the
-                default second engine hears lightly altered audio; that is weaker, and
-                the report says which engine was used.
+                default second engine hears altered audio; that is weaker, and the
+                report says which engine was used.
 speech_in_gap   a pause of 300 ms or more between words that has voice in it (a missed
-                word or an unlisted repeat)
+                word or an unlisted repeat); a Basmala or Isti'adha is not a gap
 cut_on_speech   an ayah cut that lands where the voice is loud
 short_word      a word under 60 ms
 long_word       a word more than 3x the usual length for its letters (not at a pause)
@@ -37,6 +39,7 @@ from .quran import word_count
 from .result import FileResult, Word
 
 AGREE_MS = 80
+PLACEMENT_MS = 500
 AYAH_PASS = 0.95
 FILE_PASS = 0.99
 GAP_MS = 300
@@ -115,9 +118,28 @@ def hard_checks(fr: FileResult, check: FileCheck) -> None:
 # -- second opinion ---------------------------------------------------------------
 
 def second_opinion(fr: FileResult, backend: Backend, check: FileCheck, progress=None) -> None:
+    """The second engine hears the file itself and, for a surah recording, finds the ayahs
+    itself too, so both where the ayahs are and when the words are get a second look."""
     from .pipeline import _ayah
-    heard = backend.hear(Path(fr.path), progress.part(0.0, 0.8) if progress else None)
-    windows = fr.detection.get("windows") or {}
+    heard = backend.hear(Path(fr.path), progress.part(0.0, 0.7) if progress else None)
+    own_windows = {s: [tuple(w) for w in ws] for s, ws in (fr.detection.get("windows") or {}).items()}
+    windows = own_windows
+    placement = {}
+    if fr.layout == "surah" and fr.ayahs:
+        first = min(fr.ayahs, key=lambda a: a.start_ms)
+        found = backend.follow(heard, first.surah, first.ayah, progress=progress.part(0.7, 0.8) if progress else None)
+        found = {str(s): ws for s, ws in found.items() if int(s) in fr.surahs}
+        if found:
+            windows = found
+        theirs = {f"{s}:{a}": st for s, ws in found.items() for a, st, _ in ws}
+        for a in fr.ayahs:
+            t = theirs.get(a.key)
+            if t is None:
+                check.flags.append(Spot("ayah_placement", a.start_ms, a.key, "the second engine did not find this ayah"))
+            elif abs(t * 1000 - a.start_ms) > PLACEMENT_MS:
+                check.flags.append(Spot("ayah_placement", a.start_ms, a.key,
+                                        f"second engine starts it at {round(t * 1000)} ms, ours at {a.start_ms} ms"))
+        placement = {"ayahs_found": sum(1 for a in fr.ayahs if a.key in theirs), "ayahs": len(fr.ayahs)}
     other: dict[str, list[Word]] = {}
     for s, ws in windows.items():
         margin = 0.0 if fr.layout == "ayah" else 1.0
@@ -127,10 +149,10 @@ def second_opinion(fr: FileResult, backend: Backend, check: FileCheck, progress=
             other[f"{s}:{a}"] = _ayah(int(s), a, words).words
     ayahs_ok, total, words_ok, words_total = 0, 0, 0, 0
     for a in fr.ayahs:
-        theirs = {w.word: w for w in other.get(a.key, [])}
+        theirs_w = {w.word: w for w in other.get(a.key, [])}
         agree, bad = 0, []
         for w in a.words:
-            t = theirs.get(w.word)
+            t = theirs_w.get(w.word)
             if t and abs(t.start_ms - w.start_ms) <= AGREE_MS and abs(t.end_ms - w.end_ms) <= AGREE_MS:
                 agree += 1
             else:
@@ -150,7 +172,8 @@ def second_opinion(fr: FileResult, backend: Backend, check: FileCheck, progress=
         "ayahs_agreeing": ayahs_ok, "ayahs": total,
         "words_agreeing": words_ok, "words": words_total,
         "file_pass": total == 0 or ayahs_ok / total >= FILE_PASS,
-        "rules": {"agree_ms": AGREE_MS, "ayah_pass": AYAH_PASS, "file_pass": FILE_PASS},
+        "placement": placement,
+        "rules": {"agree_ms": AGREE_MS, "ayah_pass": AYAH_PASS, "file_pass": FILE_PASS, "placement_ms": PLACEMENT_MS},
     }
 
 
@@ -163,20 +186,30 @@ def _loudness(path: Path):
 
 
 def silence_checks(fr: FileResult, check: FileCheck, cut_points: list[int] | None = None) -> None:
-    try:
-        db, frame = _loudness(Path(fr.path))
-    except Exception as e:  # no ffmpeg, unreadable audio: the check is skipped, and said so
-        check.second_opinion.setdefault("skipped", []).append(f"silence: {e}")
-        return
+    offset_ms = 0
+    if fr.loudness is not None:          # kept from aligning: no need to decode again
+        db, frame, offset_ms = fr.loudness
+    else:
+        try:
+            db, frame = _loudness(Path(fr.path))
+        except Exception as e:  # no ffmpeg, unreadable audio: the check is skipped, and said so
+            check.second_opinion.setdefault("skipped", []).append(f"silence: {e}")
+            return
     if not len(db):
         return
     loud = float(sorted(db)[int(len(db) * 0.9)])
     voiced = db > loud - 20.0
 
     def frames(a_ms, b_ms):
-        return voiced[int(a_ms / 1000 / frame): max(int(a_ms / 1000 / frame) + 1, int(b_ms / 1000 / frame))]
+        a_f = int((a_ms + offset_ms) / 1000 / frame)
+        return voiced[a_f: max(a_f + 1, int((b_ms + offset_ms) / 1000 / frame))]
 
-    words = sorted(((a.key, w) for a in fr.ayahs for w in a.heard or a.words), key=lambda kw: kw[1].start_ms)
+    words = [(a.key, w) for a in fr.ayahs for w in a.heard or a.words]
+    for s, o in fr.basmala.items():
+        words += [(f"{s}:basmala", w) for w in o.words]
+    if fr.istiadha:
+        words += [("istiadha", w) for w in fr.istiadha.words]
+    words.sort(key=lambda kw: kw[1].start_ms)
     for (k0, w0), (k1, w1) in zip(words, words[1:]):
         gap = w1.start_ms - w0.end_ms
         if gap >= GAP_MS:
@@ -215,10 +248,13 @@ def word_checks(fr: FileResult, check: FileCheck) -> None:
         elif usual and not at_pause and length > LONG_FACTOR * usual * n:
             check.flags.append(Spot("long_word", w.start_ms, f"{key}:{w.word}",
                                     f"{length} ms, usual for {n} letters is {round(usual * n)} ms"))
-    confs = sorted(w.confidence for _, w, _, _ in rows)
-    cutoff = confs[int(len(confs) * LOWEST_SHARE)] if len(confs) >= 100 else -1.0
-    for key, w, _, _ in rows:
-        if w.confidence < CONFIDENCE_FLOOR or w.confidence <= cutoff:
+    # The least confident 1% by rank (ties do not pull in more), and anything under the floor.
+    lowest = set()
+    if len(rows) >= 100:
+        ranked = sorted(range(len(rows)), key=lambda i: rows[i][1].confidence)
+        lowest = set(ranked[: int(len(rows) * LOWEST_SHARE)])
+    for i, (key, w, _, _) in enumerate(rows):
+        if w.confidence < CONFIDENCE_FLOOR or i in lowest:
             check.flags.append(Spot("low_confidence", w.start_ms, f"{key}:{w.word}", f"confidence {w.confidence:.2f}"))
     for s, o in fr.basmala.items():
         if o.confidence < OPENING_FLOOR:

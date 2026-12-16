@@ -48,6 +48,22 @@ class Collection:
     ayahs: dict[str, AyahEntry] = field(default_factory=dict)
     surahs: dict[int, SurahEntry] = field(default_factory=dict)
     reciter: str = ""
+    # Ayahs (or surahs) more than one input file gave: {"key", "kept", "dropped"}. The file
+    # aligned last is kept.
+    conflicts: list[dict] = field(default_factory=list)
+    uncut: list[str] = field(default_factory=list)   # surah recordings with no per-ayah files
+
+    def _put_ayah(self, e: "AyahEntry") -> None:
+        old = self.ayahs.get(e.key)
+        if old is not None and old.source != e.source:
+            self.conflicts.append({"key": e.key, "kept": e.source, "dropped": old.source})
+        self.ayahs[e.key] = e
+
+    def _put_surah(self, e: "SurahEntry") -> None:
+        old = self.surahs.get(e.surah)
+        if old is not None and old.source != e.source:
+            self.conflicts.append({"key": str(e.surah), "kept": e.source, "dropped": old.source})
+        self.surahs[e.surah] = e
 
     def sorted_ayahs(self) -> list[AyahEntry]:
         return sorted(self.ayahs.values(), key=lambda e: (e.surah, e.ayah))
@@ -69,7 +85,8 @@ def build(files: list[dict], out_dir: Path) -> Collection:
     """``files``: the report's file records ({"result": FileResult, "audio": str, "cuts": {...}})."""
     col = Collection()
     basmala_files: dict[int, tuple[str, Opening]] = {}
-    for rec in files:
+    # Oldest first, so where two files give the same ayah the one aligned last wins.
+    for rec in sorted(files, key=lambda r: r.get("aligned_at", "")):
         fr: FileResult = rec["result"]
         audio = rec["audio"]
         if fr.layout == "basmala":
@@ -78,17 +95,19 @@ def build(files: list[dict], out_dir: Path) -> Collection:
             continue
         if fr.layout == "ayah":
             for a in fr.ayahs:
-                col.ayahs[a.key] = AyahEntry(
+                col._put_ayah(AyahEntry(
                     a.surah, a.ayah, audio, fr.duration_ms, a.words, a.heard, a.repeats,
                     fr.basmala.get(a.surah) if a.ayah == 1 else None,
-                    fr.istiadha if a.ayah == 1 else None, source=fr.path)
+                    fr.istiadha if a.ayah == 1 else None, source=fr.path))
             continue
         # surah layout
         first_surah = fr.surahs[0] if fr.surahs else None
         for s in fr.surahs:
             ayahs = fr.ayahs_of(s)
-            col.surahs[s] = SurahEntry(s, audio, fr.duration_ms, ayahs, fr.basmala.get(s),
-                                       fr.istiadha if s == first_surah else None, source=fr.path)
+            col._put_surah(SurahEntry(s, audio, fr.duration_ms, ayahs, fr.basmala.get(s),
+                                      fr.istiadha if s == first_surah else None, source=fr.path))
+        if fr.ayahs and not rec.get("cuts"):
+            col.uncut.append(fr.path)
         for key, cut in (rec.get("cuts") or {}).items():
             s, n = (int(x) for x in key.split(":"))
             a = next((x for x in fr.ayahs if x.surah == s and x.ayah == n), None)
@@ -102,10 +121,10 @@ def build(files: list[dict], out_dir: Path) -> Collection:
                 basmala = None
             if istiadha and istiadha.start_ms < off:
                 istiadha = None
-            col.ayahs[key] = AyahEntry(
+            col._put_ayah(AyahEntry(
                 s, n, cut["audio"], cut["duration_ms"], _shift_words(a.words, off), _shift_words(a.heard, off),
                 _shift_repeats(a.repeats, off), _shift_opening(basmala, off), _shift_opening(istiadha, off),
-                source=fr.path)
+                source=fr.path))
     for s, (audio, o) in basmala_files.items():
         e = col.ayahs.get(f"{s}:1")
         if e is not None and e.basmala is None:

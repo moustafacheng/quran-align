@@ -29,8 +29,10 @@ quran-align align ./alaa-aqel/ --out ./alaa-aqel-timings
 - **QUL word numbering.** Word numbers match QUL's `qpc-hafs-word-by-word.json` (the list
   the app renders), so `wordIndex` always means the same word on screen. Segments never
   point at the ayah-number glyph and only go forward.
-- **Both layouts from one run.** Per-ayah `data.json` for an app's ayah player (surah
-  recordings are cut into exact per-ayah mp3s), and one timeline per surah for videos.
+- **JSON only, by default.** Per-ayah files give a per-ayah `data.json` for an app's ayah
+  player; surah recordings give one timeline per surah (videos, or a player that seeks).
+  With `--cut`, surah recordings are also cut into exact per-ayah mp3s, so they get
+  per-ayah `data.json` entries too.
 - **Basmala and Isti'adha** are detected in every file, kept when present, and always
   typed as `basmala` / `istiadha`, never as an ayah.
 - **Repeats.** A reciter who goes back to re-read words for the meaning is followed. The
@@ -65,12 +67,17 @@ move the whole folder.
 # a folder of per-ayah files (001001.mp3 ...) -> out/data.json
 quran-align align ./ayahs/ --out ./out
 
-# whole-surah recordings -> per-ayah mp3s in out/audio/ + out/data.json
-#                         + one timeline per surah in out/surah-data.json
-quran-align align ./surahs/ --out ./out --output both
+# whole-surah recordings -> one timeline per surah in out/surah-data.json
+quran-align align ./surahs/ --out ./out
+
+# ... and also cut them into per-ayah mp3s (out/audio/) with a per-ayah out/data.json
+quran-align align ./surahs/ --out ./out --cut --output both
+
+# a big batch, 4 files at a time
+quran-align align ./ayahs/ --out ./out --jobs 4
 
 # where the audio will be hosted, for audio_url
-quran-align align ./surahs/ --out ./out --audio-url "https://cdn.example.com/aqel/{file}"
+quran-align align ./ayahs/ --out ./out --audio-url "https://cdn.example.com/aqel/{file}"
 
 # subtitles for a video, one cue per word
 quran-align align 067.mp3 --out ./out --output surah --format srt,vtt --cues word
@@ -90,23 +97,29 @@ Useful options of `align`:
 | Option | What it does |
 |---|---|
 | `--out DIR` | output folder (required) |
-| `--output ayah\|surah\|both` | per-ayah files and `data.json` (default), surah timelines, or both |
-| `--format LIST` | `qul`, `qul-surah`, `srt`, `vtt`, `json`, or a `.yaml` spec; default from `--output` |
+| `--output auto\|ayah\|surah\|both` | which formats by default: `auto` writes `data.json` for per-ayah files and `surah-data.json` for surah recordings |
+| `--format LIST` | `qul`, `qul-surah`, `srt`, `vtt`, `json`, or a `.yaml` spec (overrides `--output`) |
 | `--surah N`, `--from-ayah N` | what a file is, when its name does not say |
 | `--layout auto\|ayah\|surah\|basmala` | override what the name says |
 | `--surahs 1,2,78-114` | keep only these surahs |
 | `--repeats separate\|inline` | repeats in their own field (default), or inline as QUL's own files |
 | `--audio-url TEMPLATE` | `{file}`, `{stem}`, `{path}`, `{surah}`, `{ayah}` |
-| `--cut-to DIR` | where per-ayah mp3s cut from surahs go (default `OUT/audio`) |
+| `--cut` | cut surah recordings into per-ayah mp3s (`OUT/audio/SSSAAA.mp3`); off by default |
+| `--cut-to DIR` | where those mp3s go (default `OUT/audio`); implies `--cut` |
+| `--jobs N` | files aligned at once, in separate processes (default 1) |
 | `--verify`, `--clips`, `--second-engine` | the self-check |
 | `--progress text\|jsonl\|none` | human lines on stderr (default) or JSON events on stdout |
-| `--resume` | skip files already in `OUT/report.json` |
+| `--resume` | skip files already aligned in `OUT` with the same settings |
 
 ## Output
 
-Every run writes `report.json` to the output folder: everything found per input file
-(layout, surah, words with confidence, Basmala, repeats, cuts, verify results). Every
-format is written from it, which is how `export` and `--resume` work.
+Each input file gets a record in `OUT/.quran-align/` as soon as it is done: everything
+found (layout, surah, words with confidence, Basmala, repeats, cuts, verify results).
+Every format is written from these records when the run ends, also when it is stopped
+part way, which is how `export` and `--resume` work. `report.json` is a short summary
+per file (status, layout, ayahs, verdict, error), with warnings such as an ayah that two
+input files both gave (the file aligned last is kept), or per-ayah output asked for from
+surah recordings that were not cut.
 
 ### `qul` → `data.json` (default)
 
@@ -115,7 +128,7 @@ An object keyed `"surah:ayah"`, as QUL's per-ayah files and islamtaiwan-app read
 | Field | |
 |---|---|
 | `surah_number`, `ayah_number` | numbers |
-| `audio_url` | the ayah's own mp3 (`--audio-url`, else its path relative to the output folder) |
+| `audio_url` | the ayah's own mp3 (`--audio-url`, else its path relative to the output folder); for surah recordings this needs `--cut` |
 | `duration` | seconds |
 | `segments` | `[[word, start_ms, end_ms], ...]`, times from the start of that ayah's file, one per word, word numbers 1-based and only going up |
 
@@ -192,8 +205,9 @@ worth listening to. Each file is marked **verified**, **review** or **failed** i
 | order | word numbers and times only go forward; ayahs do not overlap (hard) |
 | coverage | one segment per word, never the glyph, no ayah missing (hard) |
 | bounds | every time inside the audio (hard) |
+| ayah placement | the second engine, finding the ayahs itself, starts each within 500 ms of ours |
 | second opinion | another engine agrees within 80 ms on ≥ 95% of an ayah's words; file passes at ≥ 99% of ayahs |
-| speech in gap | a pause of 300 ms+ between words has voice in it |
+| speech in gap | a pause of 300 ms+ between words has voice in it (a Basmala is not a gap) |
 | cut on speech | an ayah cut lands on voice |
 | word length | under 60 ms, or over 3× the usual for its letters |
 | confidence | the least confident 1% of words, and any under 0.3 |
@@ -201,8 +215,11 @@ worth listening to. Each file is marked **verified**, **review** or **failed** i
 
 Running the same model twice gives the same answer, so the second opinion has to come
 from somewhere else. Until a second engine is added, the default `qwa-perturbed` runs the
-same model on lightly altered audio (shifted 20 ms, 2 dB quieter, faint noise). It catches
-fragile timings but is a weaker check, and `verify.json` says so (`"weak": true`).
+same model on altered audio: shifted by 1.02 s, so every 6-second piece the model hears
+starts halfway between the first run's and off its 40 ms frame grid, 2 dB quieter, with
+faint noise. It catches fragile timings but is a weaker check than a different model, and
+`verify.json` says so (`"weak": true`). Verifying hears each file a second time, so it
+roughly doubles the time a file takes.
 `--clips` cuts a 3-second mp3 around each spot into `review/`.
 
 ## For GUIs: progress events
@@ -216,7 +233,7 @@ fragile timings but is a weaker check, and `verify.json` says so (`"weak": true`
 {"event": "progress", "t": 3.4, "file": "067.mp3", "index": 0, "phase": "align", "stage": "hear", "fraction": 0.31}
 {"event": "detected", "t": 9.8, "file": "067.mp3", "index": 0, "layout": "surah", "surahs": [67], "first_ayah": 1, "basmala": true, "istiadha": false, "preliminary": false}
 {"event": "progress", "t": 10.2, "file": "067.mp3", "index": 0, "phase": "align", "stage": "align", "ayah": "67:4", "fraction": 0.8}
-{"event": "file_done", "t": 14.0, "file": "067.mp3", "index": 0, "status": "ok", "ayahs": 30, "verdict": "review", "flags": 3}
+{"event": "file_done", "t": 14.0, "file": "067.mp3", "index": 0, "status": "ok", "ayahs": 30, "verdict": "review", "flags": 3, "failures": 0, "outputs": ["./out/.quran-align/files/3f2a….json"]}
 {"event": "run_done", "t": 80.2, "ok": 12, "failed": 0, "skipped": 0, "outputs": ["./out/data.json", "..."]}
 ```
 
@@ -227,7 +244,8 @@ fragile timings but is a weaker check, and `verify.json` says so (`"weak": true`
 
 ```sh
 quran-align validate data.json            # ours or QUL's: glyph index, backward jumps, bounds ...
-quran-align compare ours.json qul.json    # per-word start/end error: median, p95, share within 40/80/120 ms
+quran-align compare ours.json qul.json    # per-word start/end error (median, p95, share within 40/80/120 ms)
+                                          # and how many of QUL's repeat ayahs were found
 quran-align benchmark ./afasy-ayahs/ --reference qul/afasy/data.json --out ./bench
 ```
 
@@ -244,7 +262,7 @@ result = align_file("002255.mp3")
 for ayah in result.ayahs:
     print(ayah.key, [w.segment() for w in ayah.words], ayah.repeats)
 
-run(["./surahs/"], RunOptions(out_dir="./out", output="both", verify=True),
+run(["./surahs/"], RunOptions(out_dir="./out", output="both", cut=True, verify=True),
     listener=lambda event: print(event))
 ```
 
@@ -257,9 +275,9 @@ run(["./surahs/"], RunOptions(out_dir="./out", output="both", verify=True),
    may go back to an earlier word (at a penalty), which is how repeats are followed. A word
    before a pause ends where the voice stops.
 4. What comes before ayah 1 is heard on its own against the Isti'adha and Basmala.
-5. Words as heard are split into segments plus repeats; surah recordings are cut in the
-   middle of the silence between ayahs and re-encoded so each file starts exactly at its
-   stored offset.
+5. Words as heard are split into segments plus repeats. With `--cut`, surah recordings
+   are cut in the middle of the silence between ayahs and re-encoded, so each file starts
+   exactly at its stored offset (seeking is fast and sample-exact).
 
 The engine is [quran-word-align](https://github.com/voltarostudio/quran-word-align) (MIT)
 with [Abdou/quran-asr-tiny](https://huggingface.co/Abdou/quran-asr-tiny) (MIT, 16M

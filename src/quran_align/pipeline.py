@@ -26,6 +26,8 @@ HEAR, PLACE, ALIGN, OPENING = 0.62, 0.08, 0.27, 0.03
 # An ayah whose median word confidence is below this was not really heard (a recording
 # that begins mid-ayah, or that runs past the last surah into something else).
 UNSURE = 0.4
+# Progress-bar span of each guess at where a recording begins, when it is found from the audio.
+CANDIDATE_SPANS = ((HEAR, 0.9), (0.9, 0.95), (0.95, 0.99))
 
 
 @dataclass
@@ -97,7 +99,8 @@ def align_file(path: Path, backend: Backend, options: FileOptions | None = None,
         for i, (s0, at, score) in enumerate(candidates):
             # A located start: begin one ayah early (neighbours score alike); it is dropped if not heard.
             first = options.first_ayah or (max(1, at - 1) if located else at)
-            span = p.part(HEAR, 1.0) if i == 0 else None
+            # The first guess gets most of the bar; a retry still moves it (never backwards).
+            span = p.part(*CANDIDATE_SPANS[min(i, len(CANDIDATE_SPANS) - 1)])
             found, ayahs, openings = _follow_and_align(backend, path, heard, s0, first, located, options, span)
             words = sum(len(a.words) for a in ayahs)
             if best is None or words > best[0]:
@@ -115,6 +118,7 @@ def align_file(path: Path, backend: Backend, options: FileOptions | None = None,
             result.layout = "ayah"
 
     result.detection = detection
+    result.loudness = backend.loudness(heard)
     p.fraction(1.0, stage="align")
     p.emit("detected", layout=result.layout, surahs=result.surahs,
            first_ayah=result.ayahs[0].ayah if result.ayahs else None,

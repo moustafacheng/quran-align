@@ -32,10 +32,39 @@ def test_bad_format_fails_before_work(tmp_path, capsys):
 def test_align_jsonl(tmp_path, synthetic_model, capsys):
     parts = [("basmala", 112, 0, basmala_words(), None)] + [("ayah", 112, a, quran_words(112, a), None) for a in range(1, 5)]
     syn = synthetic_model.add(synthetic_recording(tmp_path / "112.wav", parts))
-    code = main(["align", str(syn.path), "--out", str(tmp_path / "out"), "--progress", "jsonl", "--output", "both",
+    code = main(["align", str(syn.path), "--out", str(tmp_path / "out"), "--progress", "jsonl", "--cut",
                  "--format", "qul,qul-surah,vtt"])
     assert code == 0
     lines = [json.loads(x) for x in capsys.readouterr().out.splitlines()]
     assert lines[0]["event"] == "run_start" and lines[-1]["event"] == "run_done"
     assert all("t" in e for e in lines)
     assert main(["validate", str(tmp_path / "out" / "data.json"), "--strict"]) == 0
+
+
+@needs_ffmpeg
+def test_json_only_by_default(tmp_path, synthetic_model, capsys):
+    parts = [("ayah", 113, a, quran_words(113, a), None) for a in range(1, 6)]
+    syn = synthetic_model.add(synthetic_recording(tmp_path / "113.wav", parts))
+    out = tmp_path / "out"
+    assert main(["align", str(syn.path), "--out", str(out), "--progress", "none"]) == 0
+    assert (out / "surah-data.json").exists()
+    assert not (out / "data.json").exists() and not (out / "audio").exists()
+    # asking for the per-ayah format without --cut says why it is empty
+    assert main(["align", str(syn.path), "--out", str(out), "--format", "qul", "--progress", "jsonl"]) == 0
+    events = [json.loads(x) for x in capsys.readouterr().out.splitlines() if x.startswith("{")]
+    assert any(e["event"] == "warning" and e["code"] == "uncut" for e in events)
+
+
+@needs_ffmpeg
+def test_verify_and_export_commands(tmp_path, synthetic_model, capsys):
+    parts = [("ayah", 113, a, quran_words(113, a), None) for a in range(1, 6)]
+    syn = synthetic_model.add(synthetic_recording(tmp_path / "113.wav", parts))
+    out = tmp_path / "out"
+    assert main(["align", str(syn.path), "--out", str(out), "--progress", "none"]) == 0
+    assert main(["verify", str(out), "--second-engine", "qwa", "--progress", "none"]) == 0
+    v = json.loads((out / "verify.json").read_text())["files"][0]
+    assert v["second_opinion"]["placement"]["ayahs_found"] == 5
+    report = json.loads((out / "report.json").read_text())
+    assert report["files"][0]["verdict"] in ("verified", "review")
+    assert main(["export", str(out), "--format", "srt,json"]) == 0
+    assert (out / "subtitles" / "113.srt").exists() and (out / "timings.json").exists()

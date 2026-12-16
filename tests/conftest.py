@@ -132,3 +132,12 @@ def quran_words(surah, ayah):
 
 def basmala_words():
     return quran_words(1, 1)
+
+
+@pytest.fixture(autouse=True)
+def _fresh_engines():
+    """Engines are cached per process; each test starts without any."""
+    from quran_align.runner import clear_engines
+    clear_engines()
+    yield
+    clear_engines()

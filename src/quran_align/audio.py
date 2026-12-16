@@ -14,6 +14,9 @@ AYAH_NAME = re.compile(r"^(\d{3})(\d{3})$")
 SURAH_NAME = re.compile(r"^(?:surah[ _-]?)?(\d{1,3})$", re.IGNORECASE)
 
 
+SEEK_PREROLL_S = 0.5
+
+
 class AudioError(RuntimeError):
     pass
 
@@ -86,8 +89,12 @@ def cut(src: Path, dst: Path, start_ms: int, end_ms: int | None, bitrate: int | 
     dst.parent.mkdir(parents=True, exist_ok=True)
     kbps = max(32, min(320, round((bitrate or 128_000) / 1000)))
     span = [] if end_ms is None else ["-t", f"{(end_ms - start_ms) / 1000:.3f}"]
-    cmd = ["ffmpeg", "-v", "error", "-y", "-i", str(src), "-ss", f"{start_ms / 1000:.3f}", *span,
-           "-map_metadata", "-1", "-vn", "-c:a", "libmp3lame", "-b:a", f"{kbps}k", str(dst)]
+    # Seek in the input to half a second before the cut (fast: nothing before it is
+    # decoded), then drop that half second after decoding. An mp3 decoder needs a few frames
+    # after a seek before its output is exact, so the cut itself starts on clean samples.
+    pre = min(SEEK_PREROLL_S, start_ms / 1000)
+    cmd = ["ffmpeg", "-v", "error", "-y", "-ss", f"{start_ms / 1000 - pre:.3f}", "-i", str(src),
+           "-ss", f"{pre:.3f}", *span, "-map_metadata", "-1", "-vn", "-c:a", "libmp3lame", "-b:a", f"{kbps}k", str(dst)]
     r = subprocess.run(cmd, capture_output=True, text=True)
     if r.returncode != 0:
         raise AudioError(f"cutting {dst.name} failed: {r.stderr.strip()[:200]}")

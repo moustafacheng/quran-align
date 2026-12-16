@@ -21,6 +21,7 @@ from __future__ import annotations
 import contextlib
 import os
 import sys
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -31,6 +32,7 @@ from ..result import Word
 from . import Backend, OpeningHeard
 
 MODEL_NAME = "quran-asr-tiny.int8.onnx"
+OPENING_MAX_SECONDS = 120.0
 
 
 def models_dir(override: Path | None = None) -> Path:
@@ -66,21 +68,43 @@ class _Heard:
         return self.rec.seconds
 
 
+_hook = threading.local()
+_install_lock = threading.Lock()
+_installed = False
+
+
+def _install_counter() -> None:
+    """Wraps quran_word_align.align.align once, for good, so each call can be counted for
+    progress. The wrapper calls a per-thread hook, so engines running in different threads
+    never see each other's counts, and nothing is swapped back and forth."""
+    global _installed
+    with _install_lock:
+        if _installed:
+            return
+        qa = _qwa()
+        original = qa.align
+
+        def counted(*args, **kwargs):
+            out = original(*args, **kwargs)
+            hook = getattr(_hook, "on_call", None)
+            if hook is not None:
+                hook()
+            return out
+
+        qa.align = counted
+        _installed = True
+
+
 @contextlib.contextmanager
-def _count_calls(module, name: str, on_call):
-    """Wraps ``module.name`` so each call is counted (for progress). Not thread-safe."""
-    original = getattr(module, name)
-
-    def wrapped(*args, **kwargs):
-        out = original(*args, **kwargs)
-        on_call()
-        return out
-
-    setattr(module, name, wrapped)
+def _count_calls(on_call):
+    """Calls ``on_call`` after each alignment call made in this thread, inside the block."""
+    _install_counter()
+    previous = getattr(_hook, "on_call", None)
+    _hook.on_call = on_call
     try:
         yield
     finally:
-        setattr(module, name, original)
+        _hook.on_call = previous
 
 
 class QwaBackend(Backend):
@@ -107,9 +131,15 @@ class QwaBackend(Backend):
                     f"the model is not at {path} and could not be downloaded ({e}). Download "
                     f"{qa.MODEL_URL} by hand and put it there, or set QURAN_ALIGN_MODEL_FILE.") from e
             self._model = _ProgressModel()
-            if self._threads:
+            if self._threads and self._threads != 2:      # quran-word-align's own default is 2
                 self._model.set_threads(self._threads)
         return self._model
+
+    def prepare(self) -> None:
+        self.model  # noqa: B018 (loads, downloading once if needed)
+
+    def loudness(self, heard: _Heard):
+        return heard.rec.db, _qwa().FRAME, heard.offset_ms
 
     def info(self) -> dict:
         from importlib.metadata import version
@@ -160,7 +190,7 @@ class QwaBackend(Backend):
             if progress:
                 progress.fraction(min(0.99, calls[0] / expected), stage="follow")
 
-        with _count_calls(qa, "align", tick):
+        with _count_calls(tick):
             found = qa.follow(heard.rec, qul_words(), surah, first_ayah)
         return {s: [(a, max(0.0, st - heard.offset_ms / 1000), max(0.0, en - heard.offset_ms / 1000))
                     for a, st, en in ws] for s, ws in found.items()} if heard.offset_ms else found
@@ -181,7 +211,7 @@ class QwaBackend(Backend):
                 progress.fraction(min(1.0, calls[0] / len(ayah_of_call)), stage="align",
                                   ayah=f"{surah}:{ayah_of_call[i]}")
 
-        with _count_calls(qa, "align", tick):
+        with _count_calls(tick):
             raw = qa.align_ayahs(surah, heard.rec, windows, words, margin=margin,
                                  then=qa.next_words(surah, words) if len(windows) > 1 else None)
         return {int(a): self._words(ws, heard.offset_ms) for a, ws in raw.items()}
@@ -196,12 +226,10 @@ class QwaBackend(Backend):
         until = (until_ms + heard.offset_ms) / 1000
         if until < 0.8:
             return OpeningHeard(None, None, 0.0)
-        o = qa.opening(path, self.model, until)
-        # A Basmala found must end before ayah 1 begins, or it is ayah 1's own opening
-        # letters (الر, حم, ...) taken for one.
+        # quran-word-align hears at most 25 s by default; a slow (mujawwad) Isti'adha and
+        # Basmala can take longer, so hear everything up to ayah 1, within reason.
+        o = qa.opening(path, self.model, until, seconds=min(until, OPENING_MAX_SECONDS))
         basmala = self._words(o.basmala, heard.offset_ms) if o.basmala else None
-        if basmala and basmala[-1].start_ms >= until_ms:
-            basmala = None
         istiadha = self._words(o.istiadha, heard.offset_ms) if o.istiadha else None
         return OpeningHeard(basmala, istiadha, float(o.basmala_score))
 
@@ -225,14 +253,18 @@ class QwaBackend(Backend):
 
 
 class PerturbedQwaBackend(QwaBackend):
-    """The same engine on audio shifted by 20 ms, 2 dB quieter, with noise at -55 dBFS.
+    """The same engine on altered audio: 1.02 s of silence in front, 2 dB quieter, noise
+    at -55 dBFS.
 
-    Catches timings that are fragile (they move when the audio barely changes). It is a
-    weaker check than a different engine, and ``verify`` says so in its report."""
+    The model hears a recording in 6 s pieces every 2 s and averages them, and its letters
+    change with where a piece starts. Shifting by 1.02 s puts every piece boundary halfway
+    between the first run's, and off its 40 ms frame grid, so each moment is heard in
+    different company. Timings that move when the audio barely changes are flagged. Still
+    weaker than a different engine, and ``verify`` says so in its report."""
 
     name = "qwa-perturbed"
-    description = "quran-word-align on lightly altered audio (weak second opinion)"
-    SHIFT_MS = 20
+    description = "quran-word-align on altered audio, shifted off its frame grid (weak second opinion)"
+    SHIFT_MS = 1020
 
     def _wave(self, path: Path):
         import numpy as np
@@ -275,6 +307,8 @@ class _ProgressModel:
                 return out
 
             def set_threads(self, n: int):
+                if getattr(self, "session", None) is None:
+                    return
                 import onnxruntime as ort
                 options = ort.SessionOptions()
                 options.intra_op_num_threads = n

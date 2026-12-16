@@ -87,3 +87,12 @@ def test_custom_spec_errors():
 def test_unknown_format():
     with pytest.raises(ValueError):
         get_format("nope")
+
+
+def test_spec_strings_only_read_plain_fields():
+    from quran_align.formats.custom import render
+    assert render("{surah:03}.json", {"surah": 2}) == "002.json"
+    with pytest.raises(SpecError):
+        render("{surah.__class__}", {"surah": 2})
+    with pytest.raises(SpecError):
+        render("{surah[0]}", {"surah": "x"})
