@@ -3,7 +3,7 @@
 CTC forced alignment on a small Quran-trained letter model. It runs on CPU, follows a
 whole surah without ayah timings, and follows a reciter who goes back to re-read words.
 We pass it the Quran's words already in QUL numbering (``quran.words``), so every word
-number it gives back is the one the app's word list uses.
+number it gives back is the one QUL's word list uses.
 
 Where the model file lives, first match wins:
 

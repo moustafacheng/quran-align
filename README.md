@@ -27,7 +27,7 @@ quran-align align ./alaa-aqel/ --out ./alaa-aqel-timings
   surah and starting ayah are found from the audio. One file may hold part of a surah or
   several surahs in a row.
 - **QUL word numbering.** Word numbers match QUL's `qpc-hafs-word-by-word.json` (the list
-  the app renders), so `wordIndex` always means the same word on screen. Segments never
+  QUL-based players render), so `wordIndex` always means the same word on screen. Segments never
   point at the ayah-number glyph and only go forward.
 - **JSON only, by default.** Per-ayah files give a per-ayah `data.json` for an app's ayah
   player; surah recordings give one timeline per surah (videos, or a player that seeks).
@@ -123,7 +123,7 @@ surah recordings that were not cut.
 
 ### `qul` → `data.json` (default)
 
-An object keyed `"surah:ayah"`, as QUL's per-ayah files and islamtaiwan-app read it:
+An object keyed `"surah:ayah"`, as in QUL's per-ayah files:
 
 | Field | |
 |---|---|
@@ -249,7 +249,7 @@ quran-align compare ours.json qul.json    # per-word start/end error (median, p9
 quran-align benchmark ./afasy-ayahs/ --reference qul/afasy/data.json --out ./bench
 ```
 
-`validate` on the four QUL reciters bundled in islamtaiwan-app finds, for example, 41
+`validate` on four of QUL's reciters finds, for example, 41
 (Afasy), 106 (Maher) and 55 (Shuraim) ayahs whose word numbers go back (inline repeats),
 and about 360 ayahs per Tarteel reciter whose last segment points at the ayah-number glyph.
 
@@ -287,8 +287,8 @@ licences are not used.
 
 ## Accuracy
 
-Not measured yet. The plan is to compare against QUL's word timings for the four reciters
-islamtaiwan-app bundles (24,944 ayahs, minus those QUL's own files fail `validate` on):
+Not measured yet. The plan is to compare against QUL's word timings for four reciters
+(Afasy, Maher, Shuraim and Sudais: 24,944 ayahs, minus those QUL's own files fail `validate` on):
 
 - word start and end: median error under 40 ms, 95th percentile under 120 ms (targets, to agree on)
 - ayah cuts in surah mode: every cut inside the silence between ayahs
@@ -311,9 +311,10 @@ pip install -e ".[test]"
 pytest
 ```
 
-If the [islamtaiwan-app](https://github.com/moustafacheng/islamtaiwan-app) repo sits next to
-this one (or `QUL_DATA` points at its `qul-data/`), the tests also check the word numbering
-and `validate` against QUL's files.
+Set `QUL_DATA` to a folder of QUL's files to also check the word numbering and `validate`
+against them. The tests look for `quran/text/qpc-hafs-word-by-word.json` and
+`quran/audio-url-and-segments/<reciter>/data.json` under it, and skip those checks when
+`QUL_DATA` is not set.
 
 ## Licence
 

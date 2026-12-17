@@ -7,8 +7,8 @@ import pytest
 from quran_align.compare import compare_data, summary
 from quran_align.validate import validate_data
 
-QUL_SEGMENTS = Path(os.environ.get("QUL_DATA", Path(__file__).parents[2] / "islamtaiwan-app" / "qul-data")) \
-    / "quran" / "audio-url-and-segments"
+_QUL_DATA = os.environ.get("QUL_DATA")
+QUL_SEGMENTS = Path(_QUL_DATA) / "quran/audio-url-and-segments" if _QUL_DATA else None
 
 
 def entry(s, a, segments, duration=10.0):
@@ -91,9 +91,9 @@ def test_compare_skips_invalid_reference():
     assert r["ayahs_compared"] == 0 and r["ayahs_skipped_invalid_reference"] == 1
 
 
-@pytest.mark.skipif(not QUL_SEGMENTS.exists(), reason="QUL data (islamtaiwan-app) not next to this repo")
+@pytest.mark.skipif(not (QUL_SEGMENTS and QUL_SEGMENTS.exists()), reason="QUL_DATA not set (folder of QUL's files)")
 def test_qul_reference_files_as_documented():
-    """The counts the design doc gives for the app's four QUL reciters."""
+    """The counts the design doc gives for four of QUL's reciters."""
     expected_backward = {"mishari-rashid-al-afasy": 41, "maher-al-muaiqly": 106, "saud-al-shuraim": 55,
                          "abdur-rahman-as-sudais": 0}
     for reciter, n in expected_backward.items():

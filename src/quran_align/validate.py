@@ -1,5 +1,5 @@
 """Checking a QUL-shaped data.json (ours or QUL's own) against the word list and the rules
-the app's player relies on.
+a QUL-based player relies on.
 
 Errors (the player shows a wrong highlight, or the file is malformed):
 
