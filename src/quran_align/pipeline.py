@@ -7,6 +7,8 @@
 3. What comes before ayah 1, a Basmala and/or an Isti'adha, is heard on its own and kept
    when present, typed as such, never as an ayah.
 4. Words as heard are split into one segment per word plus repeats (``repeats.py``).
+5. Where an ayah's last word runs a little past the start of the next ayah, it is ended
+   where the next ayah begins (``trim_overlaps``).
 """
 
 from __future__ import annotations
@@ -28,6 +30,14 @@ HEAR, PLACE, ALIGN, OPENING = 0.62, 0.08, 0.27, 0.03
 UNSURE = 0.4
 # Progress-bar span of each guess at where a recording begins, when it is found from the audio.
 CANDIDATE_SPANS = ((HEAR, 0.9), (0.9, 0.95), (0.95, 0.99))
+# An ayah whose last word runs at most this far past the next ayah's start is ended there.
+# The next ayah's start is the first letter the model heard; the end of a last word is
+# where the voice was found to stop, which slips easily into the next ayah when the
+# reciter joins them. More than this, or more than the tail of the last word, is a real
+# misplacement and is left for verify to fail.
+TRIM_MAX_MS = 1000
+# A Basmala found inside ayah 1 must end this much before ayah 1 does, so ayah 1 keeps room.
+BASMALA_ROOM_MS = 300
 
 
 @dataclass
@@ -114,6 +124,9 @@ def align_file(path: Path, backend: Backend, options: FileOptions | None = None,
         result.ayahs = ayahs
         for s, until_ms, first_in_file, from_ms in openings:
             _openings(result, backend, path, heard, s, until_ms, detection, first=first_in_file, from_ms=from_ms)
+        trimmed = trim_overlaps(result.ayahs)
+        if trimmed:
+            detection["trimmed"] = trimmed
         if len(result.ayahs) == 1 and located and options.layout == "auto":
             result.layout = "ayah"
 
@@ -169,11 +182,74 @@ def _openings(result: FileResult, backend: Backend, path: Path, heard, surah: in
             result.basmala[surah] = Opening("basmala", o.basmala)
         return
     o = backend.opening(path, heard, until_ms)
+    if not o.basmala and has_basmala_before(surah):
+        o = _basmala_inside_ayah1(result, backend, path, heard, surah, detection) or o
     detection.setdefault("basmala_score", {})[str(surah)] = round(o.basmala_score, 3)
     if o.basmala and has_basmala_before(surah):
         result.basmala[surah] = Opening("basmala", o.basmala)
     if o.istiadha and first:
         result.istiadha = Opening("istiadha", o.istiadha)
+
+
+def _basmala_inside_ayah1(result: FileResult, backend: Backend, path: Path, heard, surah: int,
+                          detection: dict):
+    """A Basmala taken for ayah 1. When ayah 1 shares words with the Basmala (55:1 is
+    ٱلرَّحۡمَٰنُ, the Basmala's third word), the whole recording, heard at once, can place
+    ayah 1 on the Basmala's own ٱلرَّحۡمَٰنِ and stretch it over the rest of the Basmala.
+    The opening is then heard only up to that wrong start, and has no Basmala in it.
+
+    So the opening up to where ayah 1 ends is heard again as Basmala then ayah 1. When the
+    Basmala is heard clearly there and ayah 1 begins well after the start found, ayah 1 is
+    aligned again from there, and the opening heard up to it. Returns that opening, or None
+    when nothing changes."""
+    i = next((k for k, a in enumerate(result.ayahs) if a.surah == surah and a.ayah == 1), None)
+    if i is None:
+        return None
+    first = result.ayahs[i]
+    start = backend.ayah1_after_basmala(path, heard, surah, first.end_ms)
+    if start is None or start - first.start_ms < BASMALA_ROOM_MS or start > first.end_ms - BASMALA_ROOM_MS:
+        return None
+    o = backend.opening(path, heard, start)
+    if not o.basmala:
+        return None
+    windows = [(1, o.basmala[-1].end_ms / 1000, first.end_ms / 1000)]
+    nxt = next((a for a in result.ayahs if a.surah == surah and a.ayah == 2), None)
+    if nxt:     # ayah 1's last word ends where the voice stops, before ayah 2 begins
+        windows.append((2, nxt.start_ms / 1000, nxt.end_ms / 1000))
+    words = backend.align_windows(heard, surah, windows, margin=0.0).get(1)
+    if not words:
+        return None
+    again = _ayah(surah, 1, words)
+    if ([w.word for w in again.words] != [w.word for w in first.words] or again.start_ms < o.basmala[-1].end_ms
+            or again.end_ms > first.end_ms):
+        return None
+    result.ayahs[i] = again
+    windows = detection.get("windows", {}).get(str(surah))
+    if windows and windows[0][0] == 1:
+        windows[0][1] = round(again.start_ms / 1000, 3)
+    detection.setdefault("moved", []).append(
+        {"key": again.key, "from_ms": first.start_ms, "to_ms": again.start_ms, "why": "basmala"})
+    return o
+
+
+def trim_overlaps(ayahs: list[AyahResult], limit_ms: int = TRIM_MAX_MS) -> list[dict]:
+    """Ends each ayah no later than the next one (in time) begins, where only the tail of
+    its words runs over, by at most ``limit_ms``. Returns what was trimmed."""
+    out = []
+    ordered = sorted(ayahs, key=lambda a: a.start_ms)
+    for a, b in zip(ordered, ordered[1:]):
+        cut = b.start_ms
+        over = a.end_ms - cut
+        if over <= 0 or over > limit_ms:
+            continue
+        everything = a.words + a.heard + [w for r in a.repeats for w in r.words]
+        if any(w.start_ms >= cut for w in everything if w.end_ms > cut):
+            continue        # a whole word inside the next ayah: not a tail, leave it to verify
+        for w in everything:
+            if w.end_ms > cut:
+                w.end_ms = cut
+        out.append({"key": a.key, "next": b.key, "ms": over})
+    return out
 
 
 class _Null:
