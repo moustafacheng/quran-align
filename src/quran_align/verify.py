@@ -27,6 +27,8 @@ short_word      a word under 60 ms
 long_word       a word more than 3x the usual length for its letters (not at a pause)
 low_confidence  the file's least confident 1% of words, and any word under 0.3
 opening         a Basmala, Isti'adha or repeat heard with confidence under 0.5
+repaired        an ayah's last word ran into the next ayah and was ended where it begins,
+                or ayah 1 was found to hold the Basmala and was aligned again after it
 """
 
 from __future__ import annotations
@@ -115,12 +117,24 @@ def hard_checks(fr: FileResult, check: FileCheck) -> None:
                     fail(Spot("coverage", 0, f"{s}:{n}", "ayah not found"))
 
 
+def repair_flags(fr: FileResult, check: FileCheck) -> None:
+    """What the pipeline repaired, so it gets a listen."""
+    for t in fr.detection.get("trimmed", []):
+        a = next((x for x in fr.ayahs if x.key == t["key"]), None)
+        if a:
+            check.flags.append(Spot("repaired", a.end_ms, t["key"],
+                                    f"ran {t['ms']} ms into {t['next']}; now ends where {t['next']} begins"))
+    for m in fr.detection.get("moved", []):
+        check.flags.append(Spot("repaired", m["to_ms"], m["key"],
+                                f"held the Basmala; now starts at {m['to_ms']} ms, was {m['from_ms']} ms"))
+
+
 # -- second opinion ---------------------------------------------------------------
 
 def second_opinion(fr: FileResult, backend: Backend, check: FileCheck, progress=None) -> None:
     """The second engine hears the file itself and, for a surah recording, finds the ayahs
     itself too, so both where the ayahs are and when the words are get a second look."""
-    from .pipeline import _ayah
+    from .pipeline import _ayah, trim_overlaps
     heard = backend.hear(Path(fr.path), progress.part(0.0, 0.7) if progress else None)
     own_windows = {s: [tuple(w) for w in ws] for s, ws in (fr.detection.get("windows") or {}).items()}
     windows = own_windows
@@ -140,13 +154,14 @@ def second_opinion(fr: FileResult, backend: Backend, check: FileCheck, progress=
                 check.flags.append(Spot("ayah_placement", a.start_ms, a.key,
                                         f"second engine starts it at {round(t * 1000)} ms, ours at {a.start_ms} ms"))
         placement = {"ayahs_found": sum(1 for a in fr.ayahs if a.key in theirs), "ayahs": len(fr.ayahs)}
-    other: dict[str, list[Word]] = {}
+    other_ayahs = []
     for s, ws in windows.items():
         margin = 0.0 if fr.layout == "ayah" else 1.0
         raw = backend.align_windows(heard, int(s), [tuple(w) for w in ws], margin=margin,
                                     progress=progress.part(0.8, 1.0) if progress else None)
-        for a, words in raw.items():
-            other[f"{s}:{a}"] = _ayah(int(s), a, words).words
+        other_ayahs += [_ayah(int(s), a, words) for a, words in raw.items()]
+    trim_overlaps(other_ayahs)       # as the first run was
+    other: dict[str, list[Word]] = {a.key: a.words for a in other_ayahs}
     ayahs_ok, total, words_ok, words_total = 0, 0, 0, 0
     for a in fr.ayahs:
         theirs_w = {w.word: w for w in other.get(a.key, [])}
@@ -282,6 +297,7 @@ def verify_file(fr: FileResult, second: Backend | None = None, cut_points: list[
                 clips_dir: Path | None = None, progress=None) -> FileCheck:
     check = FileCheck(fr.path)
     hard_checks(fr, check)
+    repair_flags(fr, check)
     if progress:
         progress.fraction(0.05, stage="check")
     if second is not None and fr.ayahs:

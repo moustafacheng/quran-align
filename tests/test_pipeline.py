@@ -107,3 +107,38 @@ def test_two_surahs_in_one_file(tmp_path, synthetic_model):
     assert len(fr.ayahs_of(114)) == 6
     assert 114 in fr.basmala and 113 not in fr.basmala
     assert fr.basmala[114].end_ms <= fr.ayahs_of(114)[0].start_ms
+
+
+@needs_ffmpeg
+def test_ayah_one_that_is_a_basmala_word(tmp_path, synthetic_model):
+    # 55:1 is ٱلرَّحۡمَٰنُ, the Basmala's third word: ayah 1 must come after the whole Basmala.
+    parts = [("basmala", 55, 0, basmala_words(), None)] + ayahs(55, range(1, 6))
+    syn = synthetic_model.add(synthetic_recording(tmp_path / "055.wav", parts))
+    fr = align_file(syn.path)
+    assert [a.ayah for a in fr.ayahs] == [1, 2, 3, 4, 5]
+    assert 55 in fr.basmala and len(fr.basmala[55].words) == 4
+    assert fr.basmala[55].end_ms <= fr.ayahs[0].start_ms
+    close({(55, a.ayah, w.word): (w.start_ms, w.end_ms) for a in fr.ayahs for w in a.words}, syn.truth)
+
+
+def test_trim_overlaps_ends_an_ayah_where_the_next_begins():
+    from quran_align.pipeline import trim_overlaps
+    from quran_align.result import AyahResult, Word
+
+    def ayah(n, words):
+        ws = [Word(i + 1, s, e) for i, (s, e) in enumerate(words)]
+        return AyahResult(55, n, ws, list(ws))
+
+    a19 = ayah(19, [(101040, 101680), (101680, 103000), (103000, 106000)])
+    a20 = ayah(20, [(105600, 106760), (106760, 110480)])
+    assert trim_overlaps([a19, a20]) == [{"key": "55:19", "next": "55:20", "ms": 400}]
+    assert a19.end_ms == 105600 and a19.words[-1].start_ms == 103000
+
+    # a whole word inside the next ayah is a misplacement, not a tail: left for verify
+    b1 = ayah(1, [(0, 1000), (1500, 2500)])
+    b2 = ayah(2, [(1200, 3000)])
+    assert trim_overlaps([b1, b2]) == []
+    # more than the limit is left too
+    c1 = ayah(1, [(0, 5000)])
+    c2 = ayah(2, [(3000, 6000)])
+    assert trim_overlaps([c1, c2]) == [] and c1.end_ms == 5000
