@@ -1,4 +1,4 @@
-"""Cutting a surah recording into one file per ayah, as the app's per-ayah player needs.
+"""Cutting a surah recording into one file per ayah, as a per-ayah player needs.
 
 Each cut falls in the middle of the silence between one ayah's last sound and the next
 ayah's first (its Basmala, for ayah 1 of a surah that follows another in the same file).

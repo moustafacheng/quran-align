@@ -1,7 +1,7 @@
 """Turning words *as heard* into one segment per word plus a list of repeats.
 
 A reciter who stops and goes back to re-read words (for the meaning) is heard reading
-some words twice. The app's player needs word numbers that only go up inside
+some words twice. A QUL-based player needs word numbers that only go up inside
 ``segments``, so:
 
 * the reading that goes on into new words (the last one) stays in ``segments``;

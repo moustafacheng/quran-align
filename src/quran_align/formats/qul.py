@@ -1,4 +1,4 @@
-"""QUL (Tarteel) shapes, as islamtaiwan-app loads them.
+"""QUL (Tarteel) shapes.
 
 ``qul`` writes ``data.json``: one object keyed ``"S:A"``::
 
@@ -29,7 +29,7 @@ An existing ``data.json`` in the output folder is updated: entries for ayahs not
 run are kept.
 
 ``qul-surah`` writes ``surah-data.json``: one timeline per surah, keyed by surah number,
-times from the start of the surah file (for videos). Its top-level fields mirror the app's
+times from the start of the surah file (for videos). Its top-level fields mirror QUL's
 ``surah-by-surah-audio/<reciter>/data.json``::
 
     "67": {"surah_number": 67, "audio_url": "067.mp3", "duration": 512.3,
@@ -60,7 +60,7 @@ def repeats_json(reps: list[Repeat], offset: int = 0) -> list[dict]:
 
 class Qul(Format):
     name = "qul"
-    description = "QUL data.json, one entry per ayah (the app's per-ayah player)"
+    description = "QUL data.json, one entry per ayah (for a per-ayah player)"
     scope = "ayah"
     filename = "data.json"
 

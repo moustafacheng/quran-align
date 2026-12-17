@@ -7,8 +7,8 @@ import pytest
 
 from quran_align import quran
 
-QUL_TEXT = Path(os.environ.get("QUL_DATA", Path(__file__).parents[2] / "islamtaiwan-app" / "qul-data")) \
-    / "quran" / "text" / "qpc-hafs-word-by-word.json"
+_QUL_DATA = os.environ.get("QUL_DATA")
+QUL_TEXT = Path(_QUL_DATA) / "quran/text/qpc-hafs-word-by-word.json" if _QUL_DATA else None
 
 
 def test_counts():
@@ -38,7 +38,7 @@ def test_basmala_rule():
     assert quran.has_basmala_before(2)
 
 
-@pytest.mark.skipif(not QUL_TEXT.exists(), reason="QUL word list (islamtaiwan-app) not next to this repo")
+@pytest.mark.skipif(not (QUL_TEXT and QUL_TEXT.exists()), reason="QUL_DATA not set (folder of QUL's files)")
 def test_numbering_matches_qul_word_list():
     """Every ayah has QUL's word count, and every word the same letters."""
     from quran_word_align.align import letters

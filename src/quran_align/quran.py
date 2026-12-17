@@ -11,8 +11,8 @@ ayahs. The two others are split differently, so they are patched here:
 * 15:7  QUL splits لَّوۡمَا into two words (لَّوۡ, مَا): 8 words, not 7.
 * 37:130 QUL joins إِلۡ and يَاسِينَ into one word: 3 words, not 4.
 
-``tests/test_quran.py`` checks the result against QUL's file when the app repo is
-next to this one.
+``tests/test_quran.py`` checks the result against QUL's file when ``QUL_DATA``
+points at a folder of QUL's files.
 """
 
 from __future__ import annotations
