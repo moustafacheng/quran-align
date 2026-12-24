@@ -212,6 +212,19 @@ worth listening to. Each file is marked **verified**, **review** or **failed** i
 | word length | under 60 ms, or over 3× the usual for its letters |
 | confidence | the least confident 1% of words, and any under 0.3 |
 | openings, repeats | Basmala, Isti'adha or repeat heard with confidence under 0.5 |
+| repaired | something the aligner fixed itself, below, so it gets a listen |
+
+Two mistakes the model makes are repaired while aligning, and each repair is flagged:
+
+* **An ayah's last word running into the next ayah.** Where a reciter joins two ayahs, the
+  end of the last word (where the voice stops) can land up to a few hundred ms after the
+  next ayah's first letter. That ayah is ended where the next begins. Only a tail of up to
+  1 s is repaired; a whole word inside the next ayah is a real misplacement and still fails
+  **order**.
+* **A Basmala taken for ayah 1.** 55:1 (ٱلرَّحۡمَٰنُ) is also the Basmala's third word, so
+  ayah 1 can be placed on the Basmala. When no Basmala is found before ayah 1, the opening is
+  heard again as Basmala then ayah 1, and ayah 1 is moved after a Basmala heard clearly
+  there.
 
 Running the same model twice gives the same answer, so the second opinion has to come
 from somewhere else. Until a second engine is added, the default `qwa-perturbed` runs the

@@ -59,3 +59,17 @@ def test_progress_counting_is_per_thread():
     for t in threads:
         t.join()
     assert counts == {"t3": 3, "t7": 7}
+
+
+def test_repairs_are_flagged_for_a_listen():
+    from quran_align.result import AyahResult, FileResult, Word
+    from quran_align.verify import repair_flags
+
+    fr = FileResult("x.mp3", "surah", 10_000, ayahs=[AyahResult(55, 19, [Word(1, 0, 900)]),
+                                                    AyahResult(55, 20, [Word(1, 900, 2000)])])
+    fr.detection = {"trimmed": [{"key": "55:19", "next": "55:20", "ms": 400}],
+                    "moved": [{"key": "55:1", "from_ms": 1440, "to_ms": 5640, "why": "basmala"}]}
+    check = FileCheck("x.mp3")
+    repair_flags(fr, check)
+    assert [(s.kind, s.key) for s in check.flags] == [("repaired", "55:19"), ("repaired", "55:1")]
+    assert check.verdict == "review"

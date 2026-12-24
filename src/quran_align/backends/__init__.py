@@ -62,6 +62,13 @@ class Backend(ABC):
     def opening(self, path: Path, heard: Any, until_ms: int) -> OpeningHeard:
         """A Basmala and/or Isti'adha before ``until_ms`` (where ayah 1 begins)."""
 
+    def ayah1_after_basmala(self, path: Path, heard: Any, surah: int, until_ms: int) -> int | None:
+        """Where ayah 1 begins when the opening, up to ``until_ms`` (where ayah 1 ends), is
+        heard as a Basmala (after an Isti'adha or not) and then ayah 1, in that order and
+        nothing skipped; None when no Basmala is heard there. A hint only: the caller keeps
+        it when a Basmala is then heard clearly up to it. Engines that cannot tell return None."""
+        return None
+
     def prepare(self) -> None:
         """Load (and if needed download) the model now, so a missing model stops a run
         before its first file instead of failing every file in turn."""

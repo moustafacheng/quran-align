@@ -33,6 +33,8 @@ from . import Backend, OpeningHeard
 
 MODEL_NAME = "quran-asr-tiny.int8.onnx"
 OPENING_MAX_SECONDS = 120.0
+# Mean confidence of the Basmala's words, heard before ayah 1, worth hearing again alone.
+BASMALA_HINT = 0.3
 
 
 def models_dir(override: Path | None = None) -> Path:
@@ -232,6 +234,40 @@ class QwaBackend(Backend):
         basmala = self._words(o.basmala, heard.offset_ms) if o.basmala else None
         istiadha = self._words(o.istiadha, heard.offset_ms) if o.istiadha else None
         return OpeningHeard(basmala, istiadha, float(o.basmala_score))
+
+    def ayah1_after_basmala(self, path: Path, heard: _Heard, surah: int, until_ms: int) -> int | None:
+        qa = _qwa()
+        if heard.offset_ms:
+            return None
+        ayah1 = qul_words().get((surah, 1))
+        until = until_ms / 1000
+        if not ayah1 or until < 0.8 or until > OPENING_MAX_SECONDS:
+            return None
+        # Heard on its own (the whole recording heard at once hears an opening less clearly),
+        # and aligned from the Basmala's first word: the path may not begin at a later word
+        # of it, as it may when the Basmala is only context, so a word ayah 1 shares with the
+        # Basmala cannot be taken for ayah 1.
+        wave = qa.decode(path, until)
+        lp = self.model.log_probs(wave)
+        basmala = [qa.letters(t) for _, t in qa.basmala_words()]
+        own = [qa.letters(t) for _, t in ayah1]
+        best = None
+        for before in ([], [qa.letters(t) for t in qa.ISTIADHA.split()]):
+            said = before + basmala
+            heard_w = qa.align(lp, said + own, repeat_from=0, repeat_to=len(said) + len(own))
+            b = [h for h in heard_w if len(before) <= h.word < len(said)]
+            a = [h for h in heard_w if h.word >= len(said)]
+            if len({h.word for h in b}) != len(basmala) or len({h.word for h in a}) != len(own):
+                continue
+            score = sum(h.confidence for h in b) / len(b)
+            if best is None or score > best[0]:
+                best = (score, a[0].start)
+        # Heard with ayah 1 after it, a Basmala is heard less clearly than alone; the caller
+        # hears the opening again up to the start found here, and keeps it only when a
+        # Basmala is heard clearly there.
+        if best is None or best[0] < BASMALA_HINT:
+            return None
+        return round(best[1] * qa.FRAME * 1000)
 
     def opening_between(self, path: Path, heard: _Heard, from_ms: int, until_ms: int) -> OpeningHeard:
         """A Basmala between two surahs of one recording (from the end of one surah to
