@@ -10,6 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .quran import ranges
 from .result import AyahResult, FileResult, Opening, Repeat, Word
 
 
@@ -48,25 +49,56 @@ class Collection:
     ayahs: dict[str, AyahEntry] = field(default_factory=dict)
     surahs: dict[int, SurahEntry] = field(default_factory=dict)
     reciter: str = ""
-    # Ayahs (or surahs) more than one input file gave: {"key", "kept", "dropped"}. The file
-    # aligned last is kept.
+    # Ayahs (or surahs) more than one input file gave: {"key", "kept", "dropped"}. For a surah
+    # the more complete file is kept; otherwise the one aligned last.
     conflicts: list[dict] = field(default_factory=list)
+    # Surahs whose ayahs are spread over several files (juz recordings): {"surah", "files",
+    # "kept", "missing"}. A timeline has one audio file, so it holds only that file's ayahs.
+    split: list[dict] = field(default_factory=list)
+    _parts: dict[int, dict[str, set[int]]] = field(default_factory=dict, repr=False)
     uncut: list[str] = field(default_factory=list)   # surah recordings with no per-ayah files
 
     def _put_ayah(self, e: "AyahEntry") -> None:
         old = self.ayahs.get(e.key)
-        if old is not None and old.source != e.source:
+        if old is not None and old.source != e.source and _there(old.source):
+            if not _there(e.source):
+                return
             self.conflicts.append({"key": e.key, "kept": e.source, "dropped": old.source})
         self.ayahs[e.key] = e
 
     def _put_surah(self, e: "SurahEntry") -> None:
+        parts = self._parts.setdefault(e.surah, {})
         old = self.surahs.get(e.surah)
+        if old is not None and old.source != e.source and not _there(old.source):
+            parts.pop(old.source, None)         # moved or renamed since: its new record counts
+            old = None
+        elif old is not None and old.source != e.source and not _there(e.source):
+            return
+        mine = {a.ayah for a in e.ayahs}
+        parts[e.source] = mine
         if old is not None and old.source != e.source:
-            self.conflicts.append({"key": str(e.surah), "kept": e.source, "dropped": old.source})
+            theirs = parts[old.source]
+            keep, drop = (e, old) if len(mine) >= len(theirs) else (old, e)
+            if mine & theirs:
+                self.conflicts.append({"key": str(e.surah), "kept": keep.source, "dropped": drop.source})
+            e = keep
         self.surahs[e.surah] = e
+
+    def _find_split(self) -> None:
+        for s, parts in sorted(self._parts.items()):
+            kept = self.surahs[s].source
+            missing = set().union(*parts.values()) - parts[kept]
+            if missing:
+                self.split.append({"surah": s, "files": len(parts), "kept": kept, "missing": ranges(missing)})
 
     def sorted_ayahs(self) -> list[AyahEntry]:
         return sorted(self.ayahs.values(), key=lambda e: (e.surah, e.ayah))
+
+
+def _there(source: str) -> bool:
+    """Whether an input file still is where it was aligned. Records outlive files that were
+    moved or renamed, and must not compete with the same audio's new record."""
+    return not source or Path(source).exists()
 
 
 def _shift_words(words: list[Word], offset: int) -> list[Word]:
@@ -98,10 +130,12 @@ def build(files: list[dict], out_dir: Path) -> Collection:
                 col._put_ayah(AyahEntry(
                     a.surah, a.ayah, audio, fr.duration_ms, a.words, a.heard, a.repeats,
                     fr.basmala.get(a.surah) if a.ayah == 1 else None,
-                    fr.istiadha if a.ayah == 1 else None, source=fr.path))
+                    fr.istiadha, source=fr.path))
             continue
         # surah layout
-        first_surah = fr.surahs[0] if fr.surahs else None
+        # An Isti'adha comes before the recording's first ayah, whichever that is.
+        first = min(fr.ayahs, key=lambda a: a.start_ms) if fr.ayahs else None
+        first_surah = first.surah if first else None
         for s in fr.surahs:
             ayahs = fr.ayahs_of(s)
             col._put_surah(SurahEntry(s, audio, fr.duration_ms, ayahs, fr.basmala.get(s),
@@ -115,7 +149,7 @@ def build(files: list[dict], out_dir: Path) -> Collection:
                 continue
             off = cut["start_ms"]
             basmala = fr.basmala.get(s) if n == 1 else None
-            istiadha = fr.istiadha if n == 1 and s == first_surah else None
+            istiadha = fr.istiadha if a is first else None
             # Only what lies inside the cut belongs to this ayah's file.
             if basmala and basmala.start_ms < off:
                 basmala = None
@@ -129,4 +163,5 @@ def build(files: list[dict], out_dir: Path) -> Collection:
         e = col.ayahs.get(f"{s}:1")
         if e is not None and e.basmala is None:
             e.basmala, e.basmala_audio = o, audio
+    col._find_split()
     return col

@@ -4,8 +4,8 @@ Cues are one per ayah (default) or one per word (``--cues word``). The Basmala a
 Isti'adha get cues of their own. WebVTT ayah cues also carry a timestamp before each
 word, for karaoke-style highlighting in players that support it.
 
-Subtitles follow a surah timeline, so they need surah recordings. For a folder of
-per-ayah files, each ayah becomes its own subtitle file (``subtitles/SSSAAA.srt``).
+A surah recording gives one subtitle file. An ayah that has its own audio file, and is not in
+one of those timelines, gets its own (``subtitles/SSSAAA.srt``).
 """
 
 from __future__ import annotations
@@ -35,13 +35,16 @@ def _word_texts(surah: int, ayah: int) -> dict[int, str]:
 Cue = tuple[int, int, str, list[tuple[int, str]]]   # start, end, text, [(word start, word text)]
 
 
-def _cues_for(label_words: list[Word], texts: dict[int, str], per_word: bool) -> list[Cue]:
+def _cues_for(label_words: list[Word], texts: dict[int, str], per_word: bool,
+              heard: list[Word] | None = None) -> list[Cue]:
+    """One cue per word, or one for all. That one starts with the first sound (``heard``): a
+    reciter who goes back to word 1 is already reading the ayah the first time."""
     if not label_words:
         return []
     if per_word:
         return [(w.start_ms, w.end_ms, texts.get(w.word, ""), []) for w in label_words]
     text = " ".join(texts.get(w.word, "") for w in label_words)
-    return [(label_words[0].start_ms, max(w.end_ms for w in label_words), text,
+    return [(min(w.start_ms for w in heard or label_words), max(w.end_ms for w in label_words), text,
              [(w.start_ms, texts.get(w.word, "")) for w in label_words])]
 
 
@@ -66,19 +69,21 @@ class _Subtitles(Format):
         per_word = opts.cues == "word"
         folder = out_dir / "subtitles"
         out = []
-        if col.surahs:
-            for s, e in sorted(col.surahs.items()):
-                cues = _opening_cues(e.istiadha, per_word) + _opening_cues(e.basmala, per_word)
-                for a in e.ayahs:
-                    words = a.heard if opts.repeats == "inline" and a.heard else a.words
-                    cues += _cues_for(words, _word_texts(s, a.ayah), per_word)
-                out.append(self._save(folder / f"{s:03}.{self.ext}", cues))
-        else:
-            for e in col.sorted_ayahs():
-                cues = _opening_cues(e.istiadha, per_word) + _opening_cues(e.basmala if not e.basmala_audio else None, per_word)
-                words = e.heard if opts.repeats == "inline" and e.heard else e.words
-                cues += _cues_for(words, _word_texts(e.surah, e.ayah), per_word)
-                out.append(self._save(folder / f"{e.surah:03}{e.ayah:03}.{self.ext}", cues))
+        shown = set()
+        for s, e in sorted(col.surahs.items()):
+            cues = _opening_cues(e.istiadha, per_word) + _opening_cues(e.basmala, per_word)
+            for a in e.ayahs:
+                words = a.heard if opts.repeats == "inline" and a.heard else a.words
+                cues += _cues_for(words, _word_texts(s, a.ayah), per_word, a.heard)
+                shown.add(a.key)
+            out.append(self._save(folder / f"{s:03}.{self.ext}", cues))
+        for e in col.sorted_ayahs():
+            if e.key in shown:
+                continue
+            cues = _opening_cues(e.istiadha, per_word) + _opening_cues(e.basmala if not e.basmala_audio else None, per_word)
+            words = e.heard if opts.repeats == "inline" and e.heard else e.words
+            cues += _cues_for(words, _word_texts(e.surah, e.ayah), per_word, e.heard)
+            out.append(self._save(folder / f"{e.surah:03}{e.ayah:03}.{self.ext}", cues))
         return out
 
     def _save(self, path: Path, cues: list[Cue]) -> Path:

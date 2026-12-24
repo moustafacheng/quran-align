@@ -62,6 +62,13 @@ class Backend(ABC):
     def opening(self, path: Path, heard: Any, until_ms: int) -> OpeningHeard:
         """A Basmala and/or Isti'adha before ``until_ms`` (where ayah 1 begins)."""
 
+    def istiadha_before(self, path: Path, heard: Any, surah: int, ayah: int,
+                        words: list[Word]) -> list[Word] | None:
+        """An Isti'adha said right before the recording's first ayah (``words``, as heard),
+        with no Basmala between them: before al-Fatiha or at-Tawbah, or a recording that
+        begins inside a surah. Engines that cannot tell return None."""
+        return None
+
     def ayah1_after_basmala(self, path: Path, heard: Any, surah: int, until_ms: int) -> int | None:
         """Where ayah 1 begins when the opening, up to ``until_ms`` (where ayah 1 ends), is
         heard as a Basmala (after an Isti'adha or not) and then ayah 1, in that order and

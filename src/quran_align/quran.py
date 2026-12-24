@@ -89,6 +89,13 @@ def has_basmala_before(surah: int) -> bool:
     return surah not in (1, 9)
 
 
+def _surah_number(text: str, spec: str) -> int:
+    try:
+        return int(text)
+    except ValueError:
+        raise ValueError(f"cannot read surahs {spec!r}; write them as 1,2,78-114") from None
+
+
 def parse_surahs(spec: str | None) -> list[int] | None:
     """``"1,2,78-114"`` -> [1, 2, 78, ..., 114]; None for all."""
     if not spec:
@@ -99,14 +106,27 @@ def parse_surahs(spec: str | None) -> list[int] | None:
         if not part:
             continue
         if "-" in part:
-            a, b = (int(x) for x in part.split("-", 1))
+            a, b = (_surah_number(x, spec) for x in part.split("-", 1))
+            if a > b:
+                raise ValueError(f"surahs {part!r} go backwards; write {b}-{a}")
             out.extend(range(a, b + 1))
         else:
-            out.append(int(part))
+            out.append(_surah_number(part, spec))
     bad = [s for s in out if not 1 <= s <= SURAH_COUNT]
     if bad:
         raise ValueError(f"not a surah number: {bad[0]}")
     return sorted(set(out))
+
+
+def ranges(numbers) -> str:
+    """``{1, 2, 3, 7}`` -> ``"1-3, 7"``."""
+    out: list[list[int]] = []
+    for n in sorted(numbers):
+        if out and n == out[-1][1] + 1:
+            out[-1][1] = n
+        else:
+            out.append([n, n])
+    return ", ".join(str(a) if a == b else f"{a}-{b}" for a, b in out)
 
 
 def location(surah: int, ayah: int, word: int) -> str:

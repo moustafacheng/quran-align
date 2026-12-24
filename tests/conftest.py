@@ -9,6 +9,7 @@ else, quran-word-align's real alignment code included, runs for real.
 
 from __future__ import annotations
 
+import itertools
 import shutil
 import subprocess
 from dataclasses import dataclass, field
@@ -21,12 +22,14 @@ needs_ffmpeg = pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg
 
 SR = 16_000
 FRAME = 640                      # samples per 40 ms frame
+_ids = itertools.count(1)
 
 
 @dataclass
 class Synth:
     path: Path
     lp: np.ndarray
+    id: int = 0
     # (kind, surah, ayah, word, start_ms, end_ms) for every word laid down
     truth: list[tuple] = field(default_factory=list)
 
@@ -73,13 +76,15 @@ def synthetic_recording(path: Path, parts: list[tuple], letter_frames: int = 3, 
     for t, tok in enumerate(seq):
         lp[t, BLANK if tok is None else tok] = np.log(0.98)
     wave = np.zeros(T * FRAME, dtype=np.float32)
+    rec = next(_ids)
     rng = np.random.default_rng(0)
     for t, tok in enumerate(seq):
         amp = 1e-4 if tok is None else 0.3
         wave[t * FRAME:(t + 1) * FRAME] = amp * (0.5 + 0.5 * rng.random(FRAME, dtype=np.float32))
         wave[t * FRAME] = -(t + 1) * 1e-6        # frame index, read back by the fake model
+        wave[t * FRAME + 1] = -rec * 1e-6        # and which recording this is
     write_wav(path, wave)
-    return Synth(path, lp, truth)
+    return Synth(path, lp, rec, truth)
 
 
 def write_wav(path: Path, wave: np.ndarray) -> None:
@@ -97,18 +102,18 @@ def synthetic_model(monkeypatch):
     probabilities for any stretch of their audio (whole file, opening, or a part heard again)."""
     import quran_word_align.align as qa
 
-    known: list[np.ndarray] = []
+    known: dict[int, np.ndarray] = {}
 
     def log_probs(self, wave):
         n = max(1, len(wave) // FRAME)
         first = int(round(-float(wave[0]) * 1e6)) - 1 if len(wave) else 0
-        for lp in known:
-            if 0 <= first < len(lp):
-                out = lp[first:first + n]
-                if len(out) < n:
-                    out = np.vstack([out, np.repeat(out[-1:], n - len(out), 0)])
-                return out
-        raise AssertionError("audio not registered with synthetic_model")
+        lp = known.get(int(round(-float(wave[1]) * 1e6)) if len(wave) > 1 else 0)
+        if lp is None or not 0 <= first < len(lp):
+            raise AssertionError("audio not registered with synthetic_model")
+        out = lp[first:first + n]
+        if len(out) < n:
+            out = np.vstack([out, np.repeat(out[-1:], n - len(out), 0)])
+        return out
 
     def init(self):
         self.session = None
@@ -119,7 +124,7 @@ def synthetic_model(monkeypatch):
 
     class Registry:
         def add(self, synth: Synth) -> Synth:
-            known.append(synth.lp)
+            known[synth.id] = synth.lp
             return synth
 
     return Registry()

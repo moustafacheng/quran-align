@@ -52,3 +52,18 @@ def test_numbering_matches_qul_word_list():
     raw = json.loads(QUL_TEXT.read_text(encoding="utf-8"))
     glyphs = [k for k, v in raw.items() if re.match(r"^[٠-٩]+$", v["text"])]
     assert len(glyphs) == 6236     # one ayah-number glyph per ayah, always the last entry
+
+
+def test_surahs_that_cannot_be_read_are_refused():
+    import pytest
+
+    from quran_align.quran import parse_surahs
+    assert parse_surahs("112-114, 1") == [1, 112, 113, 114]
+    for bad in ("5-2", "x", "1-", "115"):       # "5-2" used to mean every surah
+        with pytest.raises(ValueError):
+            parse_surahs(bad)
+
+
+def test_ranges():
+    from quran_align.quran import ranges
+    assert ranges({3, 1, 2, 7}) == "1-3, 7" and ranges(set()) == ""

@@ -25,8 +25,9 @@ fields, which old app builds ignore:
 With ``--repeats inline`` there is no ``repeats`` field: ``segments`` lists words as
 heard, going back where the reciter did, as QUL's own files do.
 
-An existing ``data.json`` in the output folder is updated: entries for ayahs not in this
-run are kept.
+An existing ``data.json`` in the output folder is updated: entries this tool did not write are
+kept. Entries it wrote earlier that no record supports any more (a file first taken for the
+wrong surah, then aligned again) are removed; ``.quran-align/written.json`` says which are its own.
 
 ``qul-surah`` writes ``surah-data.json``: one timeline per surah, keyed by surah number,
 times from the start of the surah file (for videos). Its top-level fields mirror QUL's
@@ -45,6 +46,38 @@ from pathlib import Path
 from ..collection import Collection
 from ..result import Opening, Repeat
 from . import Format, WriteOptions, audio_url, segments, write_json
+
+
+def _key_order(key: str) -> tuple:
+    """Quran order; keys that are not places (someone's own additions) stay, at the end."""
+    try:
+        return 0, *(int(x) for x in key.split(":"))
+    except ValueError:
+        return 1, key
+
+
+def update_json(path: Path, entries: dict[str, dict], source: str) -> Path:
+    """Puts ``entries`` in the JSON object at ``path``, keeping what others wrote there."""
+    data = _load_object(path)
+    note = path.parent / ".quran-align" / "written.json"
+    written = _load_object(note)
+    ours = written.setdefault(path.name, {})
+    for key in ours.get(source, []):
+        if key not in entries and not any(key in keys for s, keys in ours.items() if s != source):
+            data.pop(key, None)
+    data.update(entries)
+    write_json(path, dict(sorted(data.items(), key=lambda kv: _key_order(kv[0]))))
+    ours[source] = sorted(entries, key=_key_order)
+    write_json(note, written)
+    return path
+
+
+def _load_object(path: Path) -> dict:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
 
 
 def opening_json(o: Opening, offset: int = 0) -> dict:
@@ -67,13 +100,7 @@ class Qul(Format):
     def write(self, col: Collection, out_dir: Path, opts: WriteOptions) -> list[Path]:
         if not col.ayahs:
             return []
-        path = out_dir / self.filename
         data = {}
-        if path.exists():
-            try:
-                data = json.loads(path.read_text(encoding="utf-8"))
-            except json.JSONDecodeError:
-                data = {}
         for e in col.sorted_ayahs():
             entry = {"surah_number": e.surah, "ayah_number": e.ayah,
                      "audio_url": audio_url(e.audio, opts, e.surah, e.ayah),
@@ -89,8 +116,7 @@ class Qul(Format):
             if opts.repeats != "inline" and e.repeats:
                 entry["repeats"] = repeats_json(e.repeats)
             data[e.key] = entry
-        ordered = dict(sorted(data.items(), key=lambda kv: tuple(int(x) for x in kv[0].split(":"))))
-        return [write_json(path, ordered)]
+        return [update_json(out_dir / self.filename, data, opts.source)]
 
 
 class QulSurah(Format):
@@ -102,13 +128,7 @@ class QulSurah(Format):
     def write(self, col: Collection, out_dir: Path, opts: WriteOptions) -> list[Path]:
         if not col.surahs:
             return []
-        path = out_dir / self.filename
         data = {}
-        if path.exists():
-            try:
-                data = json.loads(path.read_text(encoding="utf-8"))
-            except json.JSONDecodeError:
-                data = {}
         for s, e in sorted(col.surahs.items()):
             entry = {"surah_number": s, "audio_url": audio_url(e.audio, opts, s),
                      "duration": round(e.duration_ms / 1000, 3)}
@@ -125,4 +145,4 @@ class QulSurah(Format):
                 ayahs[str(a.ayah)] = item
             entry["ayahs"] = ayahs
             data[str(s)] = entry
-        return [write_json(path, dict(sorted(data.items(), key=lambda kv: int(kv[0]))))]
+        return [update_json(out_dir / self.filename, data, opts.source)]

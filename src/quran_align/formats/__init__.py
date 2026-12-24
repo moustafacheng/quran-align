@@ -11,6 +11,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import quote
 
 from ..collection import AyahEntry, Collection
 
@@ -20,12 +21,17 @@ class WriteOptions:
     repeats: str = "separate"        # separate | inline
     audio_url: str | None = None     # template: {file} {path} {surah} {ayah}; None = relative path
     cues: str = "ayah"               # srt/vtt: ayah | word
+    source: str = "."                # whose records these are, when exporting to another folder
 
 
 class Format(ABC):
     name: str = ""
     description: str = ""
     scope: str = "ayah"              # which part of the Collection it needs: ayah | surah | both
+
+    def check(self, opts: WriteOptions) -> None:
+        """Raises ValueError when this format cannot be written with these options, whatever
+        the timings are. Called before any file is aligned."""
 
     @abstractmethod
     def write(self, col: Collection, out_dir: Path, opts: WriteOptions) -> list[Path]:
@@ -36,7 +42,21 @@ def audio_url(audio: str, opts: WriteOptions, surah: int, ayah: int | None = Non
     if not opts.audio_url:
         return audio
     p = Path(audio)
-    return opts.audio_url.format(file=p.name, path=audio, stem=p.stem, surah=surah, ayah=ayah or 0)
+    fields = {"file": p.name, "path": audio, "stem": p.stem}
+    if "://" in opts.audio_url:         # a web address: "Surah 55 #1.mp3" needs escaping, "/" does not
+        fields = {k: quote(v) for k, v in fields.items()}
+    try:
+        return opts.audio_url.format(**fields, surah=surah, ayah=ayah or 0)
+    except KeyError as e:
+        raise ValueError(f"--audio-url: unknown field {{{e.args[0]}}} in {opts.audio_url!r}; "
+                         "known: {file} {stem} {path} {surah} {ayah}") from None
+    except (ValueError, IndexError, AttributeError) as e:
+        raise ValueError(f"--audio-url: cannot read {opts.audio_url!r}: {e}") from None
+
+
+def sample_audio_url(opts: WriteOptions) -> str:
+    """What --audio-url gives for 2:255; raises ValueError when it cannot be used."""
+    return audio_url("audio/002255.mp3", opts, 2, 255)
 
 
 def segments(entry: AyahEntry, opts: WriteOptions, offset: int = 0) -> list[list[int]]:
