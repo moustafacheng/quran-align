@@ -43,9 +43,9 @@ import string
 from pathlib import Path
 from typing import Any
 
-from ..collection import AyahEntry, Collection
+from ..collection import AyahEntry, Collection, SurahEntry
 from ..quran import words as quran_words
-from ..result import Opening, Repeat, Word
+from ..result import AyahResult, Opening, Repeat, Word
 from . import Format, WriteOptions, audio_url, write_json
 
 DEFAULT_WORD = ["$word", "$start_ms", "$end_ms"]
@@ -186,6 +186,24 @@ class CustomFormat(Format):
         return f, render(self.spec["item"], f, self.keep_null)
 
     # -- writing -----------------------------------------------------------------
+    def check(self, opts: WriteOptions) -> None:
+        """Writes one made-up item, with everything an item can have, to a folder thrown away."""
+        import tempfile
+        ws = [Word(1, 1000, 1500), Word(2, 1500, 2000)]
+        rep = [Repeat(112, 1, 1, 1, [Word(1, 500, 900)])]
+        basmala, istiadha = Opening("basmala", ws), Opening("istiadha", ws)
+        col = Collection(
+            ayahs={"112:1": AyahEntry(112, 1, "audio/112001.mp3", 3000, ws, rep[0].words + ws, rep, basmala, istiadha)},
+            surahs={112: SurahEntry(112, "112.mp3", 3000, [AyahResult(112, 1, ws, rep[0].words + ws, rep)], basmala, istiadha)})
+        with tempfile.TemporaryDirectory() as tmp:
+            self.write(col, Path(tmp), opts)
+
+    def _path(self, out_dir: Path, name: str) -> Path:
+        path = (out_dir / name).resolve()
+        if not path.is_relative_to(out_dir.resolve()) or path == out_dir.resolve():
+            raise SpecError(f"file {name!r} is outside the output folder")
+        return out_dir / name
+
     def write(self, col: Collection, out_dir: Path, opts: WriteOptions) -> list[Path]:
         if self.scope == "ayah":
             items = [self._ayah_item(e, opts) for e in col.sorted_ayahs()]
@@ -205,5 +223,5 @@ class CustomFormat(Format):
                 data = [item for _, item in group]
             else:
                 data = {render(self.key, {k: v for k, v in f.items() if not callable(v)}): item for f, item in group}
-            out.append(write_json(out_dir / name, data, indent=self.indent))
+            out.append(write_json(self._path(out_dir, name), data, indent=self.indent))
         return out

@@ -99,17 +99,26 @@ Useful options of `align`:
 | `--out DIR` | output folder (required) |
 | `--output auto\|ayah\|surah\|both` | which formats by default: `auto` writes `data.json` for per-ayah files and `surah-data.json` for surah recordings |
 | `--format LIST` | `qul`, `qul-surah`, `srt`, `vtt`, `json`, or a `.yaml` spec (overrides `--output`) |
-| `--surah N`, `--from-ayah N` | what a file is, when its name does not say |
-| `--layout auto\|ayah\|surah\|basmala` | override what the name says |
+| `--files-from FILE` | read more inputs from a file, one path per line (`-`: stdin), for more files than a command line holds |
+| `--surah N`, `--from-ayah N` | what a file is, when its name does not say (`--from-ayah`: also where a surah recording begins) |
+| `--layout auto\|ayah\|surah\|basmala` | override what the name says; `--surah` then wins over the name too |
 | `--surahs 1,2,78-114` | keep only these surahs |
 | `--repeats separate\|inline` | repeats in their own field (default), or inline as QUL's own files |
-| `--audio-url TEMPLATE` | `{file}`, `{stem}`, `{path}`, `{surah}`, `{ayah}` |
+| `--audio-url TEMPLATE` | `{file}`, `{stem}`, `{path}`, `{surah}`, `{ayah}`; names are escaped in a web address |
 | `--cut` | cut surah recordings into per-ayah mp3s (`OUT/audio/SSSAAA.mp3`); off by default |
 | `--cut-to DIR` | where those mp3s go (default `OUT/audio`); implies `--cut` |
 | `--jobs N` | files aligned at once, in separate processes (default 1) |
 | `--verify`, `--clips`, `--second-engine` | the self-check |
 | `--progress text\|jsonl\|none` | human lines on stderr (default) or JSON events on stdout |
-| `--resume` | skip files already aligned in `OUT` with the same settings |
+| `--resume` | skip what an earlier run into `OUT` did: files aligned with the same settings (and by a version that times them the same), doing only the cut or check that is missing |
+
+A file that is clearly not what its name says (`067.mp3` holding surah 36) fails and says what
+it sounds like, instead of getting timings for the wrong text.
+
+Ctrl-C (or SIGTERM) stops a run at once: the files being worked on are dropped, and the
+formats are written from those already done. The exit status is 0 when all went well, 1 when a
+file, a cut, a check or a format failed (also when `--verify` found a file **failed**), 2 when
+the run could not start, and 130 when it was stopped.
 
 ## Output
 
@@ -118,8 +127,12 @@ found (layout, surah, words with confidence, Basmala, repeats, cuts, verify resu
 Every format is written from these records when the run ends, also when it is stopped
 part way, which is how `export` and `--resume` work. `report.json` is a short summary
 per file (status, layout, ayahs, verdict, error), with warnings such as an ayah that two
-input files both gave (the file aligned last is kept), or per-ayah output asked for from
-surah recordings that were not cut.
+input files both gave (the file aligned last is kept), a surah spread over several files (juz
+recordings: a timeline follows one audio file, so it holds only the fullest part; add `--cut`
+for every ayah), or per-ayah output asked for from surah recordings that were not cut.
+
+A run that fails never leaves less than there was: a file's earlier timings are kept, with the
+error beside them (`last_error`), and a format that cannot be written does not stop the others.
 
 ### `qul` → `data.json` (default)
 
@@ -141,10 +154,11 @@ Optional fields, ignored by players that do not know them:
               "segments": [[12, 21400, 22010], ...]}]
 ```
 
-`basmala` and `istiadha` appear only on ayah 1, when heard in its file. Word times stay
-measured from the start of the file, so a player that ignores `basmala` still highlights
+`basmala` appears only on ayah 1, and `istiadha` on the first ayah of a recording (whichever
+ayah that is), when heard in its file. Word times stay measured from the start of the file, so a player that ignores `basmala` still highlights
 the right words. A Basmala given as its own file (`002000.mp3`) is attached to `2:1` with
-its own `audio_url`. An existing `data.json` in the output folder is updated, not replaced.
+its own `audio_url`. An existing `data.json` in the output folder is updated, not replaced:
+only entries this tool wrote itself, and no longer has timings for, are removed.
 
 ### `qul-surah` → `surah-data.json`
 
@@ -159,7 +173,8 @@ The top-level fields mirror QUL's surah-by-surah audio files:
 
 ### `srt`, `vtt`, `json`
 
-`subtitles/SSS.srt|vtt`, one cue per ayah (or per word with `--cues word`); WebVTT ayah cues
+`subtitles/SSS.srt|vtt` for a surah recording and `subtitles/SSSAAA.srt|vtt` for an ayah with
+its own file, one cue per ayah (or per word with `--cues word`); WebVTT ayah cues
 carry a timestamp before each word for karaoke-style highlighting. `json` writes
 `timings.json` with everything, per-word confidence and words as heard included.
 
@@ -205,14 +220,15 @@ worth listening to. Each file is marked **verified**, **review** or **failed** i
 | order | word numbers and times only go forward; ayahs do not overlap (hard) |
 | coverage | one segment per word, never the glyph, no ayah missing (hard) |
 | bounds | every time inside the audio (hard) |
+| incomplete | a file named as a whole surah begins with its first ayah and ends with its last |
 | ayah placement | the second engine, finding the ayahs itself, starts each within 500 ms of ours |
 | second opinion | another engine agrees within 80 ms on ≥ 95% of an ayah's words; file passes at ≥ 99% of ayahs |
-| speech in gap | a pause of 300 ms+ between words has voice in it (a Basmala is not a gap) |
+| speech in gap | a pause of 300 ms+ between words has voice in it (a Basmala is not a gap), or 1 s+ of voice is left before the first word or after the last |
 | cut on speech | an ayah cut lands on voice |
-| word length | under 60 ms, or over 3× the usual for its letters |
-| confidence | the least confident 1% of words, and any under 0.3 |
+| word length | under 60 ms, or over 3× the usual for its letters, a madd or ghunnah counted for as long as it is held |
+| confidence | any word under 0.3, and under 0.4 among the least confident 1% |
 | openings, repeats | Basmala, Isti'adha or repeat heard with confidence under 0.5 |
-| repaired | something the aligner fixed itself, below, so it gets a listen |
+| repaired | something the aligner fixed itself, below, by more than 80 ms, so it gets a listen |
 
 Two mistakes the model makes are repaired while aligning, and each repair is flagged:
 
@@ -246,7 +262,7 @@ roughly doubles the time a file takes.
 {"event": "progress", "t": 3.4, "file": "067.mp3", "index": 0, "phase": "align", "stage": "hear", "fraction": 0.31}
 {"event": "detected", "t": 9.8, "file": "067.mp3", "index": 0, "layout": "surah", "surahs": [67], "first_ayah": 1, "basmala": true, "istiadha": false, "preliminary": false}
 {"event": "progress", "t": 10.2, "file": "067.mp3", "index": 0, "phase": "align", "stage": "align", "ayah": "67:4", "fraction": 0.8}
-{"event": "file_done", "t": 14.0, "file": "067.mp3", "index": 0, "status": "ok", "ayahs": 30, "verdict": "review", "flags": 3, "failures": 0, "outputs": ["./out/.quran-align/files/3f2a….json"]}
+{"event": "file_done", "t": 14.0, "file": "067.mp3", "index": 0, "status": "ok", "ayahs": 30, "layout": "surah", "surahs": [67], "first_ayah": 1, "basmala": true, "istiadha": false, "verdict": "review", "flags": 3, "failures": 0, "outputs": ["./out/.quran-align/files/3f2a….json"]}
 {"event": "run_done", "t": 80.2, "ok": 12, "failed": 0, "skipped": 0, "outputs": ["./out/data.json", "..."]}
 ```
 
@@ -287,7 +303,8 @@ run(["./surahs/"], RunOptions(out_dir="./out", output="both", cut=True, verify=T
 3. A CTC Viterbi path through the ayah's letters gives each word's start and end. The path
    may go back to an earlier word (at a penalty), which is how repeats are followed. A word
    before a pause ends where the voice stops.
-4. What comes before ayah 1 is heard on its own against the Isti'adha and Basmala.
+4. What comes before the first ayah is heard on its own against the Isti'adha and Basmala, or
+   the Isti'adha alone where no Basmala belongs (al-Fatiha, at-Tawbah, a start inside a surah).
 5. Words as heard are split into segments plus repeats. With `--cut`, surah recordings
    are cut in the middle of the silence between ayahs and re-encoded, so each file starts
    exactly at its stored offset (seeking is fast and sample-exact).

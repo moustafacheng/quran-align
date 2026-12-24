@@ -35,6 +35,12 @@ MODEL_NAME = "quran-asr-tiny.int8.onnx"
 OPENING_MAX_SECONDS = 120.0
 # Mean confidence of the Basmala's words, heard before ayah 1, worth hearing again alone.
 BASMALA_HINT = 0.3
+# An Isti'adha with no Basmala after it is heard with the first words of the ayah instead.
+ISTIADHA_CONTEXT_WORDS = 6
+ISTIADHA_CONTEXT_MS = 12_000
+# Mean confidence an Isti'adha heard on its own needs. Measured on real recitations: other
+# ayahs scored 0.44 at most (549 stretches), Isti'adhas 0.79 and 0.94.
+ISTIADHA_ALONE = 0.62
 
 
 def models_dir(override: Path | None = None) -> Path:
@@ -57,6 +63,11 @@ def model_file(override_dir: Path | None = None) -> Path:
 def _qwa():
     import quran_word_align.align as qa
     return qa
+
+
+def _loud(db) -> float:
+    """The level of clear voice in a recording: its 90th percentile, in dB."""
+    return float(sorted(db)[int(len(db) * 0.9)]) if len(db) else 0.0
 
 
 @dataclass
@@ -235,6 +246,64 @@ class QwaBackend(Backend):
         istiadha = self._words(o.istiadha, heard.offset_ms) if o.istiadha else None
         return OpeningHeard(basmala, istiadha, float(o.basmala_score))
 
+    def istiadha_before(self, path: Path, heard: _Heard, surah: int, ayah: int,
+                        words: list[Word]) -> list[Word] | None:
+        # quran-word-align's own opening() only knows an Isti'adha that a Basmala follows: it
+        # tells one from the other by hearing both. Here the first words of the ayah take the
+        # Basmala's place, with the same limits.
+        qa = _qwa()
+        if heard.offset_ms or not words:
+            return None
+        start_ms = words[0].start_ms
+        if start_ms / 1000 > OPENING_MAX_SECONDS or not self._voice_before(heard, start_ms):
+            return None
+        texts = dict(qul_words().get((surah, ayah), []))
+        context = []
+        for w in words[:ISTIADHA_CONTEXT_WORDS]:        # up to where the reciter goes back, if early
+            if w.word != len(context) + 1 or (context and w.end_ms - start_ms > ISTIADHA_CONTEXT_MS):
+                break
+            context.append(w)
+        if not context:
+            return None
+        said = [qa.letters(t) for t in qa.ISTIADHA.split()]
+        own = [qa.letters(texts.get(w.word, "")) for w in context]
+        wave = qa.decode(path, context[-1].end_ms / 1000)
+        lp, db = self.model.log_probs(wave), qa.loudness(wave)
+        found = qa.align(lp, said + own)
+        mine = [h for h in found if h.word < len(said)]
+        after = [h for h in found if h.word >= len(said)]
+        if (len(mine) != len(said) or not after or mine[0].confidence < 0.5
+                or sum(h.confidence for h in mine) / len(mine) < 0.45
+                or sum(h.confidence for h in after) / len(after) < qa.UNHEARD
+                or any((h.end - h.start) * qa.FRAME > qa.LONGEST_WORD for h in mine[:-1])):
+            # The model can lose an Isti'adha when it hears it together with what follows, and
+            # know it at once when it hears it on its own.
+            wave = wave[:int(start_ms * 16)]
+            mine, after = qa.align(self.model.log_probs(wave), said), []
+            if (len(mine) != len(said) or sum(h.confidence for h in mine) / len(mine) < ISTIADHA_ALONE
+                    or min(h.confidence for h in mine) < ISTIADHA_ALONE / 2):
+                return None
+            db = qa.loudness(wave)
+        loud = _loud(db)
+        nexts = [h.start for h in mine[1:]] + [after[0].start if after else len(db)]
+        rows = [[i, h.start, max(qa.voice_end(db, h.end + 1, nxt, loud), h.start + 1), h.confidence]
+                for i, (h, nxt) in enumerate(zip(mine, nexts), 1)]
+        said_ms = self._words([[i, round(s * qa.FRAME * 1000), round(e * qa.FRAME * 1000), c] for i, s, e, c in rows])
+        # The first ayah stays where it was found, so the Isti'adha has to end before it.
+        if said_ms[-1].start_ms >= start_ms:
+            return None
+        said_ms[-1].end_ms = min(said_ms[-1].end_ms, start_ms)
+        return said_ms
+
+    @staticmethod
+    def _voice_before(heard: _Heard, start_ms: int, least_s: float = 0.8) -> bool:
+        """Whether there is enough voice before ``start_ms`` to hold an Isti'adha. Most files
+        have none, and this costs nothing, unlike hearing the opening again."""
+        qa = _qwa()
+        db = heard.rec.db
+        before = db[: int(start_ms / 1000 / qa.FRAME)]
+        return bool(len(before)) and float((before > _loud(db) - 20.0).sum()) * qa.FRAME >= least_s
+
     def ayah1_after_basmala(self, path: Path, heard: _Heard, surah: int, until_ms: int) -> int | None:
         qa = _qwa()
         if heard.offset_ms:
@@ -281,9 +350,7 @@ class QwaBackend(Backend):
         lp = rec.hear_again(f0, f1)
         if lp is None:
             lp = rec.lp[f0:f1]
-        span = rec.db[f0:f1]
-        loud = float(sorted(span)[int(len(span) * 0.9)]) if len(span) else 0.0
-        found = qa.hear_basmala(lp, rec.db, f0, f1, qa.basmala_words(), loud)
+        found = qa.hear_basmala(lp, rec.db, f0, f1, qa.basmala_words(), _loud(rec.db[f0:f1]))
         basmala = self._words(found, heard.offset_ms) if found else None
         return OpeningHeard(basmala, None, 0.0)
 
@@ -306,10 +373,16 @@ class PerturbedQwaBackend(QwaBackend):
         import numpy as np
         qa = _qwa()
         wave = super()._wave(path)
-        rng = np.random.default_rng(1234)
-        pad = np.zeros(int(qa.SAMPLE_RATE * self.SHIFT_MS / 1000), dtype=np.float32)
-        noise = rng.normal(0.0, 10 ** (-55 / 20), len(wave) + len(pad)).astype(np.float32)
-        return (np.concatenate([pad, wave * 10 ** (-2 / 20)]) + noise).astype(np.float32)
+        # In 32-bit and in place, a piece at a time: a 2-hour surah is 460 MB as it is, and
+        # each full-length copy adds that much again, for every file aligned at once.
+        pad = int(qa.SAMPLE_RATE * self.SHIFT_MS / 1000)
+        out = np.random.default_rng(1234).standard_normal(len(wave) + pad, dtype=np.float32)
+        out *= np.float32(10 ** (-55 / 20))
+        quieter, step = np.float32(10 ** (-2 / 20)), 1 << 20
+        for i in range(0, len(wave), step):
+            piece = wave[i:i + step]
+            out[pad + i:pad + i + len(piece)] += piece * quieter
+        return out
 
     def _offset_ms(self) -> int:
         return self.SHIFT_MS

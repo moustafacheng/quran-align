@@ -1,5 +1,56 @@
 # Changelog
 
+## Unreleased: fixes from the second review
+
+Timings (files done before are aligned again with `--resume`):
+
+- Fixed: a Basmala taken for ayah 1 (55:1), and an ayah's last word running into the next
+  ayah, are repaired and flagged `repaired` (#3).
+- Fixed: an Isti'adha was only heard when a Basmala followed it, so never before al-Fatiha,
+  at-Tawbah or a recording that begins inside a surah. One the model loses among what follows
+  it is now heard on its own, and one taken for an earlier reading of the ayah's first words is
+  told from it.
+- Fixed: a recording of one ayah whose name does not say which was not found; of several
+  guesses the one with the most words won, not the one heard best.
+- Fixed: a file named for the wrong surah or ayah was given timings for the wrong text. It now
+  fails and says what it sounds like.
+- Fixed: `--surah` and `--from-ayah` relabelled files whose names say what they are.
+- Fixed: `--surahs` with `--cut` put the audio of the surahs left out into the files beside them.
+- Fixed: the length of a variable-bitrate mp3 without a header could be more than double.
+
+Batches:
+
+- Ctrl-C and SIGTERM stop a run at once, also with `--jobs`, and still write what is done.
+  Before, every file in the queue was finished first.
+- A worker process that dies, a file that disappears, a check, cut or format that fails: each
+  costs only itself. Before, any of them could end a run with no output, or replace good
+  timings with an error.
+- `--audio-url` and custom formats are checked before the first file, not after the last.
+- `--resume` does only the cut or the check that is missing, aligns again what an older
+  version timed otherwise, and makes cuts again whose files are gone.
+- A surah spread over several files keeps its fullest part, with a warning that names the
+  ayahs left out. Files moved or renamed since no longer compete with their new records.
+- Entries this tool wrote to `data.json` or `surah-data.json` and no longer has are removed.
+- `--files-from`; an empty folder and `--surahs 5-2` are errors; `align --verify` exits 1 when a
+  file fails the check; `verify` goes on past a file that moved.
+
+Self-check:
+
+- "Verified" was out of reach for any file of 100 words or more, as the least confident 1% was
+  always flagged; only words that are also unsure in themselves are now. A madd or ghunnah is
+  no longer a word that is too long, and a repair of up to 80 ms is not flagged.
+- New: a surah that begins late or stops early (`incomplete`), and voice before the first word
+  or after the last.
+- A third of the memory for the second engine's copy of the audio; clips and cuts are made a
+  few at a time, with progress.
+
+Formats:
+
+- Subtitles are also written for ayahs with their own file when a batch has surah recordings
+  too, and an ayah's cue starts with its first reading.
+- `audio_url` is escaped in a web address; a custom format cannot write outside the output folder.
+- `file_done` carries what `detected` said, also for skipped files, and `problems`.
+
 ## Unreleased: fixes from the first self-review
 
 - Cutting surah recordings into per-ayah mp3s is now opt-in (`--cut`); by default only

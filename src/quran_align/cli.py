@@ -13,7 +13,9 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
+import signal
 import sys
 from pathlib import Path
 
@@ -35,8 +37,46 @@ def _add_write_options(p: argparse.ArgumentParser) -> None:
                         "inline: segments as heard, as QUL's own files")
     p.add_argument("--audio-url", default=None,
                    help="template for audio_url, e.g. 'https://cdn.example.com/aqel/{file}' "
-                        "({file} {stem} {path} {surah} {ayah}); default: the file's path relative to --out")
+                        "({file} {stem} {path} {surah} {ayah}, escaped for a web address); default: the file's path relative to --out")
     p.add_argument("--cues", choices=["ayah", "word"], default="ayah", help="srt/vtt: one cue per ayah or per word")
+
+
+@contextlib.contextmanager
+def _stoppable():
+    """SIGTERM stops a run the way Ctrl-C does: what is done is written, then it ends. Once a
+    stop has begun, a SIGTERM that follows (a GUI losing patience) does not interrupt that
+    writing; a second Ctrl-C does."""
+    stopping = False
+
+    def stop(signum, frame):
+        nonlocal stopping
+        if stopping and signum == signal.SIGTERM:
+            return
+        stopping = True
+        raise KeyboardInterrupt
+
+    before = {}
+    try:
+        for s in (signal.SIGINT, signal.SIGTERM):
+            before[s] = signal.signal(s, stop)
+    except ValueError:      # not the main thread (used as a library): leave signals alone
+        pass
+    try:
+        yield
+    finally:
+        for s, handler in before.items():
+            signal.signal(s, handler)
+
+
+def _inputs(a) -> list[Path]:
+    """The files on the command line and those listed in --files-from."""
+    out = list(a.inputs)
+    if a.files_from:
+        text = sys.stdin.read() if str(a.files_from) == "-" else a.files_from.read_text(encoding="utf-8")
+        out += [Path(line) for line in text.replace("\0", "\n").replace("\r", "").split("\n") if line.strip()]
+    if not out:
+        raise ValueError("nothing to align: give audio files or folders, or --files-from")
+    return out
 
 
 def cmd_align(a) -> int:
@@ -49,11 +89,13 @@ def cmd_align(a) -> int:
         audio_url=a.audio_url, cues=a.cues, cut=a.cut or a.cut_to is not None, cut_to=a.cut_to, resume=a.resume,
         verify=a.verify, second_engine=a.second_engine, clips=a.clips, models_dir=a.models_dir,
         threads=a.threads, jobs=max(1, a.jobs))
-    summary = run(a.inputs, options, _listener(a.progress))
+    with _stoppable():
+        summary = run(_inputs(a), options, _listener(a.progress))
     if a.progress != "jsonl":
         for p in summary["outputs"]:
             print(p)
-    return 1 if summary["failed"] else 0
+    bad = summary["failed"] or summary.get("problems") or summary.get("not_written")
+    return 1 if bad or summary.get("verdicts", {}).get("failed") else 0
 
 
 def cmd_export(a) -> int:
@@ -70,7 +112,7 @@ def cmd_verify(a) -> int:
     from .formats import write_json
     from .progress import Progress
     from .result import file_result_from_dict
-    from .runner import _summary, all_records, load_report, save_record, save_report
+    from .runner import RunOptions, _summary, all_records, load_report, save_record, save_report
     from .verify import verify_file
 
     every = all_records(a.dir)
@@ -83,15 +125,25 @@ def cmd_verify(a) -> int:
         second.prepare()
     progress = Progress(_listener(a.progress))
     progress.emit("run_start", total=len(recs), phases=["verify"], out=str(a.dir))
+    settings = RunOptions(out_dir=a.dir, second_engine=a.second_engine, clips=a.clips).verify_settings()
     checks, bad = [], 0
     for i, rec in enumerate(recs):
         fr = file_result_from_dict(rec["result"])
         scope = progress.scoped(file=fr.path, index=i, total=len(recs))
         scope.emit("file_start")
         cut_points = [c["start_ms"] for c in (rec.get("cuts") or {}).values() if c["start_ms"] > 0]
-        check = verify_file(fr, second, cut_points, Path(a.dir) / "review" if a.clips else None,
-                            scope.part(0.0, 1.0, phase="verify"))
+        try:
+            if not Path(fr.path).exists():
+                raise FileNotFoundError(f"{fr.path} is not there any more")
+            check = verify_file(fr, second, cut_points, Path(a.dir) / "review" if a.clips else None,
+                                scope.part(0.0, 1.0, phase="verify"))
+        except Exception as e:      # moved, renamed, unreadable: the others are still checked
+            bad += 1
+            scope.emit("error", message=f"{type(e).__name__}: {e}")
+            scope.emit("file_done", status="failed", ayahs=0, outputs=[])
+            continue
         rec["verify"] = check.to_dict()
+        rec["settings"] = {**(rec.get("settings") or {}), **settings}
         save_record(a.dir, rec)
         checks.append(check.to_dict())
         bad += check.verdict == "failed"
@@ -138,9 +190,10 @@ def cmd_benchmark(a) -> int:
     from .compare import compare_files, summary
     from .quran import parse_surahs
     from .runner import RunOptions, run
-    run(a.inputs, RunOptions(out_dir=a.out, formats=["qul"], output="ayah", engine=a.engine,
-                             surahs=parse_surahs(a.surahs), repeats="separate", jobs=max(1, a.jobs)),
-        _listener(a.progress))
+    with _stoppable():
+        run(a.inputs, RunOptions(out_dir=a.out, formats=["qul"], output="ayah", engine=a.engine,
+                                 surahs=parse_surahs(a.surahs), repeats="separate", jobs=max(1, a.jobs)),
+            _listener(a.progress))
     result = compare_files(Path(a.out) / "data.json", a.reference)
     (Path(a.out) / "benchmark.json").write_text(json.dumps(result, indent=1), encoding="utf-8")
     print(summary(result))
@@ -178,7 +231,10 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
 
     p = sub.add_parser("align", help="align audio files into an output folder")
-    p.add_argument("inputs", nargs="+", type=Path, help="mp3 files and/or folders of them")
+    p.add_argument("inputs", nargs="*", type=Path, help="mp3 files and/or folders of them")
+    p.add_argument("--files-from", type=Path, metavar="FILE",
+                   help="read more inputs from FILE, one path per line (- for stdin): for more files than a "
+                        "command line can hold")
     p.add_argument("--out", type=Path, required=True, help="output folder (created if missing)")
     p.add_argument("--format", default=None,
                    help="comma-separated: qul, qul-surah, srt, vtt, json, or a spec.yaml (default: from --output)")
@@ -190,15 +246,17 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--layout", choices=["auto", "ayah", "surah", "basmala"], default="auto",
                    help="what each file is; auto reads the name (002255 ayah, 002000 basmala, 002 surah) "
                         "or finds the surah from the audio")
-    p.add_argument("--surah", type=int, help="the surah, when file names do not say")
-    p.add_argument("--from-ayah", type=int, help="where a surah recording begins (default 1), or the ayah of a single ayah file")
+    p.add_argument("--surah", type=int, help="the surah, when file names do not say (or with --layout, whatever they say)")
+    p.add_argument("--from-ayah", type=int, help="where a surah recording begins (default 1), or the ayah of a single "
+                                                 "ayah file whose name does not say")
     p.add_argument("--surahs", help="keep only these surahs, e.g. 1,2,78-114")
     _add_write_options(p)
     p.add_argument("--cut", action="store_true",
                    help="cut surah recordings into per-ayah mp3s (OUT/audio/SSSAAA.mp3), so they get "
                         "per-ayah entries in data.json; off by default: only JSON is written")
     p.add_argument("--cut-to", type=Path, help="with --cut: where the per-ayah mp3s go (default OUT/audio); implies --cut")
-    p.add_argument("--resume", action="store_true", help="skip files already aligned in OUT/report.json")
+    p.add_argument("--resume", action="store_true", help="skip what an earlier run into OUT already did: files aligned with the same settings, and "
+                        "of those only the cut or check that is still missing")
     p.add_argument("--verify", action="store_true", help="self-check each file after aligning it")
     p.add_argument("--second-engine", default="qwa-perturbed", help="engine for verify's second opinion, or none")
     p.add_argument("--clips", action="store_true", help="with --verify: cut a 3 s clip per spot into OUT/review")
@@ -266,6 +324,9 @@ def main(argv: list[str] | None = None) -> int:
     except (ValueError, RuntimeError, FileNotFoundError) as e:
         print(f"quran-align: {e}", file=sys.stderr)
         return 2
+    except KeyboardInterrupt:
+        print("quran-align: stopped; what was done is saved (--resume goes on from there)", file=sys.stderr)
+        return 130
 
 
 if __name__ == "__main__":

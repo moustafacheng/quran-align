@@ -21,13 +21,13 @@ from pathlib import Path
 def align_file(path, engine: str = "qwa", layout: str = "auto", surah: int | None = None,
                first_ayah: int | None = None, listener=None):
     """Align one file and return its FileResult (nothing is written)."""
-    from .backends import get_backend
     from .pipeline import FileOptions
     from .pipeline import align_file as _align
     from .progress import Progress
+    from .runner import _engine
 
     p = Progress(listener).scoped(file=str(path), index=0, total=1, phase="align") if listener else None
-    return _align(Path(path), get_backend(engine), FileOptions(layout, surah, first_ayah), p)
+    return _align(Path(path), _engine(engine, None, None), FileOptions(layout, surah, first_ayah), p)
 
 
 def run(inputs, options, listener=None):

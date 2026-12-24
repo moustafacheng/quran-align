@@ -11,17 +11,22 @@ Events, in the order they come:
 ``detected``    early facts for the file's chips: ``layout`` (ayah|surah|basmala),
                 ``surahs``, ``first_ayah``, ``basmala`` (bool), ``istiadha`` (bool)
 ``progress``    ``phase`` (align|verify), ``fraction`` (0..1, never goes down within a
-                file and phase), ``stage`` (hear|align|opening|cut|write|check), and for the
-                align stage ``ayah`` ("S:A") when known
-``file_done``   ``status`` (ok|failed|skipped, with ``reason`` when skipped), ``ayahs``
-                aligned, ``outputs`` (files written for this file: its record, cut mp3s,
-                review clips), and with verify ``verdict`` (verified|review|failed),
-                ``flags`` and ``failures`` (counts). A skipped file gets no ``file_start``.
+                file and phase), ``stage`` (hear|follow|align|cut|write|check|clips), and for
+                the align stage ``ayah`` ("S:A") when known
+``file_done``   ``status`` (ok|failed|skipped, with ``reason`` when skipped). With a result:
+                ``ayahs`` aligned, the facts ``detected`` gave, ``outputs`` (the files of this
+                file: first its record, then cut mp3s and review clips), ``verdict``
+                (verified|review|failed), ``flags`` and ``failures`` (counts) when it was
+                checked, and ``problems`` (messages) when its timings are fine but the cut
+                or the check could not be done. A skipped file gets no ``file_start``; one
+                done in an earlier run has all of these too.
 ``error``       ``message``; the run goes on to the next file
-``warning``     ``code`` (conflict|uncut) and ``message``, after all files, about the batch
+``warning``     ``code`` (conflict|split_surah|uncut|empty|format) and ``message``, after all
+                files, about the batch
 ``run_done``    ``ok``, ``failed``, ``skipped`` counts and ``outputs`` (the formats, written
                 once all files are done, also when the run is stopped part way, then with
-                ``interrupted``)
+                ``interrupted``); with verify ``verdicts`` (how many of each); ``problems``
+                and ``not_written`` (formats) when there are any
 """
 
 from __future__ import annotations
@@ -53,6 +58,10 @@ class Progress:
             self._last[key] = frac
             fields["fraction"] = round(frac, 4)
         self.listener({"event": event, "t": round(time.monotonic() - self.t0, 3), **fields})
+
+    def relay(self, event: Event) -> None:
+        """Sends on an event another Progress made (another process, or one per file)."""
+        self.emit(event["event"], **{k: v for k, v in event.items() if k not in ("event", "t")})
 
     def scoped(self, **fields) -> "Scoped":
         return Scoped(self, fields)
@@ -87,9 +96,17 @@ def jsonl_listener(stream: TextIO = sys.stdout) -> Listener:
 
 def text_listener(stream: TextIO = sys.stderr) -> Listener:
     """Short human lines: one per file and phase, not every progress tick."""
+    open_files: set = set()
+
     def listen(event: Event) -> None:
         kind = event["event"]
         name = event.get("file", "")
+        # With --jobs, files take turns: their lines then say which file they are about.
+        short = f"{name.replace(chr(92), '/').rsplit('/', 1)[-1]}: " if len(open_files) > 1 else ""
+        if kind == "file_start":
+            open_files.add(name)
+        elif kind == "file_done":
+            open_files.discard(name)
         if kind == "file_start":
             stream.write(f"[{event['index'] + 1}/{event['total']}] {name}\n")
         elif kind == "detected":
@@ -98,16 +115,18 @@ def text_listener(stream: TextIO = sys.stderr) -> Listener:
                 chips.append("basmala")
             if event.get("istiadha"):
                 chips.append("isti'adha")
-            stream.write("    " + " · ".join(chips) + "\n")
+            stream.write(f"    {short}" + " · ".join(chips) + "\n")
         elif kind == "file_done" and event.get("status") == "skipped":
             stream.write(f"[{event['index'] + 1}/{event['total']}] {name}: skipped ({event.get('reason', '')})\n")
         elif kind == "warning":
             stream.write(f"warning: {event['message']}\n")
         elif kind == "file_done":
             extra = f", {event['verdict']} ({event.get('flags', 0)} flags)" if "verdict" in event else ""
-            stream.write(f"    {event['status']}: {event.get('ayahs', 0)} ayahs{extra}\n")
+            stream.write(f"    {short}{event['status']}: {event.get('ayahs', 0)} ayahs{extra}\n")
+            for p in event.get("problems", []):
+                stream.write(f"    {short}{p}\n")
         elif kind == "error":
-            stream.write(f"    error: {event['message']}\n")
+            stream.write(f"    {short}error: {event['message']}\n")
         elif kind == "run_done":
             stream.write(f"done: {event['ok']} ok, {event['failed']} failed, {event.get('skipped', 0)} skipped\n")
         stream.flush()
